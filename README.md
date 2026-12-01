@@ -30,6 +30,24 @@ To open any GitHub PR with one click, drag the Diffsplain link from the start pa
 
 The address bar always shows the PR you're reviewing, so links can be shared. To change how many related PRs Claude reads, add `?prs=N` (0–10, default 3) to the address.
 
+## Run one server for everything
+
+One running app serves pull requests, through the bookmarklet and the address bar, and the local review of any number of repositories (see the next section). To start it when you log in, save this as `~/.config/systemd/user/diffsplainer.service`:
+
+```ini
+[Unit]
+Description=Diffsplainer
+
+[Service]
+ExecStart=/path/to/uvx diffsplainer
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then run `systemctl --user enable --now diffsplainer`. A systemd unit does not search your `PATH`, so `ExecStart=` needs the full path to `uvx` (`command -v uvx` prints it), or to the `diffsplainer` binary if you installed it. The unit does not read your shell profile either. If the app cannot find `claude` or `gh`, add `Environment=PATH=...` or `Environment=CLAUDE_BIN=/path/to/claude` to the `[Service]` section.
+
 ## Review unpushed commits
 
 To review commits that an agent made and has not pushed, run the app inside the repository, or give it the path:
@@ -38,6 +56,8 @@ To review commits that an agent made and has not pushed, run the app inside the 
 uvx diffsplainer --local
 uvx diffsplainer --local path/to/repo
 ```
+
+The command prints the review's address, `http://localhost:3000/local/<id>`, and opens it in your browser. The address is the same each time for the same repository. If the app is already running on the port (see the previous section), the command adds the repository to it and exits. Otherwise the command starts the app, which then serves every repository you registered, and pull requests, until you stop it. The app remembers the registered repositories in `repos.json` in its state directory (`~/.local/state/diffsplainer`).
 
 The page lists the commits after the branch's upstream (with no upstream, after the point where the branch left the default branch) and shows them as one diff, with an explanation next to each chunk. When the repository's `origin` is on GitHub, the app reads the earlier merged PRs that changed the same files from GitHub, so Claude can use their reasons. It never writes to GitHub, and it never changes the repository's files, index or branches.
 
@@ -65,7 +85,8 @@ PRs over 1,000 changed lines show the diff without explanations. Set `MAX_CHANGE
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | HTTP port. The app listens on `127.0.0.1` only. |
+| `PORT` | `3000` | HTTP port. The app listens on `127.0.0.1` only. `--local` looks for a running app on this port. |
+| `XDG_STATE_HOME` | `~/.local/state` | Where the app keeps `diffsplainer/repos.json`, the repositories registered with `--local` |
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub CLI token | GitHub API auth |
 | `GITHUB_API` | `https://api.github.com` | API base URL (for GitHub Enterprise) |
 | `CLAUDE_BIN` | `claude` | Path to the Claude Code CLI |

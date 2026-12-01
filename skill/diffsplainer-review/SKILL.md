@@ -83,24 +83,21 @@ Then check that the plan exists: the file `plan` names, else `approach/<branch>.
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; mkdir -p "$gd/diffsplainer"
 if command -v diffsplainer >/dev/null; then app=diffsplainer; else app="uvx diffsplainer"; fi
-# up reads $port, not an argument: Claude Code replaces positional parameters in a skill.
-up() { curl -sf --max-time 1 -o /dev/null "http://localhost:$port/api/version"; }
-for port in $(seq 3000 3020); do
-  up && continue # a server already answers on this port
-  PORT=$port nohup $app --local >"$gd/diffsplainer/server.log" 2>&1 &
-  pid=$!
-  for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
-    up && { echo $pid >"$gd/diffsplainer/server.pid"; echo "http://localhost:$port"; break 2; }
-    kill -0 $pid 2>/dev/null || break # the process exited, so the port is busy
-    sleep 0.5
-  done
-  kill $pid 2>/dev/null
+# up reads PORT, not an argument: Claude Code replaces positional parameters in a skill.
+up() { curl -sf --max-time 1 -o /dev/null "http://localhost:${PORT:-3000}/api/version"; }
+nohup $app --local >"$gd/diffsplainer/server.log" 2>&1 &
+pid=$!
+for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
+  url="$(grep -a -m1 -o 'http://[^ ]*' "$gd/diffsplainer/server.log")"
+  [ -n "$url" ] && up && { echo "$url"; break; }
+  kill -0 $pid 2>/dev/null || break # the process exited without a working server
+  sleep 0.5
 done
 ```
 
-The app opens the page in the browser. Give the person the URL as well. The loop waits up to 20 seconds for each start to answer on its port. A port that another app uses makes the start fail, or already answers, so the loop tries the next one. If no port works, show the person the end of `server.log`.
+The app opens the page in the browser. Give the person the URL as well. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. If the loop prints no URL, show the person the end of `server.log`.
 
-When the person approves, stop the server: `kill "$(cat "$gd/diffsplainer/server.pid")"`.
+Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
 ## Wait for the next review
 
