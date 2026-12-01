@@ -95,7 +95,7 @@ for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
 done
 ```
 
-The app opens the page in the browser. Give the person the URL as well. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. If the loop prints no URL, show the person the end of `server.log`.
+The app opens the page in the browser. Give the person the URL as well. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`.
 
 Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
@@ -115,7 +115,7 @@ echo "$c" >"$gd/diffsplainer/reviews.seen"
 
 Run it with your harness's background wait, so you use nothing while you wait; in Claude Code, that is the Monitor tool. A file that is missing or mid-write counts as -1, so the wait continues. Comments the person adds before they end the round are part of that round: answer them after the wait returns, not as they appear.
 
-When the wait returns, check for approval first. The round's commits are `git log --format=%H <previous reviews[].head>..<newest reviews[].head>`, or all unpushed commits in the first round. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (answering with replies only leaves the range empty) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting, stop the server you started, and continue with "Push after approval". Otherwise start again at step 1.
+When the wait returns, check for approval first. The round's commits are `git log --format=%H <previous reviews[].head>..<newest reviews[].head>`, or all unpushed commits in the first round. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (answering with replies only leaves the range empty) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
 
 ## Push after approval
 

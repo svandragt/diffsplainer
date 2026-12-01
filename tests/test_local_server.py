@@ -809,13 +809,14 @@ def start(monkeypatch):
 
     monkeypatch.setattr(server, "ThreadingHTTPServer", FakeServer)
     monkeypatch.setattr(server.webbrowser, "open", opened.append)
-    monkeypatch.setattr(server, "server_running", lambda: False)
+    monkeypatch.setattr(server, "running_server", lambda: None)
 
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["diffsplainer", *args])
         server.main()
         return opened
 
+    run.opened = opened
     return run
 
 
@@ -834,7 +835,7 @@ def test_local_flag_without_a_path_registers_the_current_directory(start, repo, 
 
 
 def test_local_flag_with_a_running_server_opens_the_page_and_starts_no_server(start, repo, monkeypatch, capsys):
-    monkeypatch.setattr(server, "server_running", lambda: True)
+    monkeypatch.setattr(server, "running_server", lambda: {"registry": True})
     monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a: pytest.fail("a second server was started"))
     url = f"http://localhost:{server.PORT}/local/{repos.id_of(repo.path)}"
     assert start("--local", str(repo.path)) == [url]
@@ -842,17 +843,60 @@ def test_local_flag_with_a_running_server_opens_the_page_and_starts_no_server(st
 
 
 def test_pr_url_opens_in_the_running_server_without_starting_another(start, monkeypatch):
-    monkeypatch.setattr(server, "server_running", lambda: True)
+    monkeypatch.setattr(server, "running_server", lambda: {"registry": True})
     monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a: pytest.fail("a second server was started"))
     assert start("https://github.com/owner/repo/pull/7") == [f"http://localhost:{server.PORT}/owner/repo/pull/7"]
 
 
-def test_server_running_answers_for_a_server_on_the_port_and_not_for_a_free_one(serve, monkeypatch):
+def test_running_server_returns_the_version_json_for_a_server_on_the_port_and_none_for_a_free_one(serve, monkeypatch):
     monkeypatch.setattr(server, "PORT", serve.server_port)
-    assert server.server_running()
+    assert server.running_server()["registry"] is True
     serve.shutdown()
     serve.server_close()
-    assert not server.server_running()
+    assert server.running_server() is None
+
+
+def test_running_server_is_none_for_another_app_that_answers_404(monkeypatch):
+    import http.server
+    import threading
+
+    other = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)  # answers 501/404, no JSON
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    monkeypatch.setattr(server, "PORT", other.server_port)
+    try:
+        assert server.running_server() is None
+    finally:
+        other.shutdown()
+        other.server_close()
+
+
+@pytest.mark.parametrize("args", [("--local",), ("https://github.com/owner/repo/pull/7",)])
+def test_an_older_server_on_the_port_makes_main_exit_without_opening_the_browser(start, repo, monkeypatch, args):
+    monkeypatch.chdir(repo.path)
+    monkeypatch.setattr(server, "running_server", lambda: {"version": "0.2.0", "commit": None})
+    with pytest.raises(SystemExit, match=f"An older Diffsplainer runs on port {server.PORT}. Stop it, then run this"):
+        start(*args)
+    assert not start.opened
+
+
+def test_losing_the_port_race_to_a_current_server_opens_the_page_instead(start, repo, monkeypatch):
+    answers = iter([None, {"registry": True}])
+    monkeypatch.setattr(server, "running_server", lambda: next(answers))
+
+    def busy(*a):
+        raise OSError("Address already in use")
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", busy)
+    assert start("--local", str(repo.path)) == [f"http://localhost:{server.PORT}/local/{repos.id_of(repo.path)}"]
+
+
+def test_a_failed_bind_with_no_server_answering_raises(start, monkeypatch):
+    def busy(*a):
+        raise OSError("Address already in use")
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", busy)
+    with pytest.raises(OSError):
+        start()
 
 
 def test_local_flag_with_a_path_that_is_not_a_repository_exits_with_the_reason(start, tmp_path):

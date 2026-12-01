@@ -6,6 +6,7 @@ cannot reach a path nobody registered. The file may be edited by hand, so `load`
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -41,11 +42,16 @@ def find(repo_id: str) -> Path | None:
 
 def register(repo: Path) -> str:
     """Add the resolved path `repo` to the registry and return its id."""
-    repo_id, entries = id_of(repo), load()
-    if entries.get(repo_id) != str(repo):  # shortcut: two first registrations at once can drop one, so register again
-        p = file()
-        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({**entries, repo_id: str(repo)}), encoding="utf-8")
-        os.replace(tmp, p)
+    repo_id, p = id_of(repo), file()
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(p.parent, 0o700)
+    with open(p.with_name(f"{p.name}.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the load-write-replace of two registrations must not interleave
+        entries = load()
+        if entries.get(repo_id) != str(repo):
+            tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps({**entries, repo_id: str(repo)}))
+            os.replace(tmp, p)
     return repo_id

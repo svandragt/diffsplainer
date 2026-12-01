@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                 ver = package_version("diffsplainer")
             except PackageNotFoundError:
                 ver = None
-            return self.send_json(200, {"version": ver, "commit": git_commit()})
+            return self.send_json(200, {"version": ver, "commit": git_commit(), "registry": True})
         if path in LOCAL_ROUTES:
             query = parse_qs(url.query)
             if (repo := query_repo(query)) is None:
@@ -581,14 +581,18 @@ def pr_path(arg: str) -> str | None:
     return m and f"/{m[1]}/{m[2]}/pull/{m[3]}"
 
 
-def server_running() -> bool:
-    """True when something on PORT answers `/api/version`, so a second server cannot start."""
+def running_server() -> dict | None:
+    """The `/api/version` JSON of whatever answers 200 on PORT, else None, so a second server cannot start."""
     conn = http.client.HTTPConnection("localhost", PORT, timeout=1)  # not urllib, which sends this through a proxy
     try:
         conn.request("GET", "/api/version")
-        return conn.getresponse().status == 200
-    except (OSError, http.client.HTTPException):
-        return False
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        data = json.loads(resp.read())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
     finally:
         conn.close()
 
@@ -610,10 +614,19 @@ def main():
                 f"Not a pull request URL: {sys.argv[1]}\n"
                 "Usage: diffsplainer [https://github.com/owner/repo/pull/123 | --local [path]]"
             )
-    if path and server_running():
+    running = running_server()
+    if running is not None and not running.get("registry"):
+        sys.exit(f"An older Diffsplainer runs on port {PORT}. Stop it, then run this again.")
+    if path and running:
         webbrowser.open(f"http://localhost:{PORT}{path}")
         return
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:  # another instance may have bound the port since the check
+        if path and (running_server() or {}).get("registry"):
+            webbrowser.open(f"http://localhost:{PORT}{path}")
+            return
+        raise
     server.daemon_threads = True
     print(f"PR and local review app on http://localhost:{PORT}")
     print(f"Open e.g. http://localhost:{PORT}/owner/repo/pull/123", flush=True)
