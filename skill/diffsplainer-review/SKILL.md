@@ -60,9 +60,9 @@ If the file does not exist, there are no comments.
 
 ## Start the review
 
-When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, then start the wait below straight away. Do not ask the person to start it, and do not wait for them to say they have reviewed.
+When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, then wait as described below. Do not ask the person to start Diffsplainer.
 
-Before you write the summary or start the server, record how many items `reviews` has. The wait below compares against this number, so a round that the person ends before the wait starts is not missed:
+Before you write the summary or start the server, record how many items `reviews` has. The check below compares against this number, so a round that the person ends before you end your turn is not missed:
 
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; mkdir -p "$gd/diffsplainer"
@@ -101,19 +101,20 @@ Leave the server running when the person approves: it also serves other reposito
 
 ## Wait for the next review
 
-The person ends a round with "Send N comments to agent", "Approve" or "Approve and push", and Diffsplainer then adds an item to `reviews`. Nothing else tells you, so watch the file instead of waiting for the person to tell you. The same wait applies before the first review.
+The person ends a round with "Send N comments to agent", "Approve" or "Approve and push", and Diffsplainer then adds an item to `reviews`. The same wait applies before the first review.
 
-Wait until `reviews` has more items than the number in `reviews.seen`, which you recorded before you started the server. When the wait returns, it writes its own count there, so a round that the person ends while you answer is not missed by the next wait:
+To wait, end your turn with one line, such as "Ready for review in Diffsplainer: <URL>. Message me here when you end a round." Do not watch the file with a background task. A session with a background task still running shows as busy, so the person cannot see that it needs them, and the wait ends without a word when the task times out or the session restarts. The person tells you when they have ended a round.
+
+On the person's next message, check whether `reviews` has more items than the number in `reviews.seen`, which you recorded before you started the server. The check writes the new count there, so the next check compares against this round:
 
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; f="$gd/diffsplainer/review.json"
-count() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews", [])))' "$f" 2>/dev/null || echo -1; }
-n=$(cat "$gd/diffsplainer/reviews.seen")
-until c=$(count); [ "$c" -gt "$n" ]; do sleep 20; done
-echo "$c" >"$gd/diffsplainer/reviews.seen"
+c=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews", [])))' "$f" 2>/dev/null || echo -1)
+if ! n=$(cat "$gd/diffsplainer/reviews.seen" 2>/dev/null) || [ -z "$n" ]; then echo missing
+elif [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended; else echo open; fi
 ```
 
-Run it with your harness's background wait, so you use nothing while you wait; in Claude Code, that is the Monitor tool. A file that is missing or mid-write counts as -1, so the wait continues. Comments the person adds before they end the round are part of that round: answer them after the wait returns, not as they appear.
+If it prints `missing`, the count was never recorded or was lost. Ask the person whether they have ended a round, then record the count as in "Start the review". If it prints `open`, the person has not ended a round yet: say so in one line, answer anything else the message asks, and end your turn again. A file that is missing or mid-write counts as -1, so it prints `open`. If it prints `ended`, the wait has returned. Comments the person adds before they end the round are part of that round: answer them only after the wait returns.
 
 When the wait returns, check for approval first. The round's commits are `git log --format=%H <previous reviews[].head>..<newest reviews[].head>`, or all unpushed commits in the first round. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (answering with replies only leaves the range empty) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
 
