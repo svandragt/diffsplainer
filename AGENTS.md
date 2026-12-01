@@ -34,11 +34,7 @@ Dependabot opens weekly grouped updates for GitHub Actions and uv. Patch and min
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml`.
-2. Merge the change to `main`.
-3. Tag `vX.Y.Z` on `main` and push the tag.
-4. The release workflow publishes to PyPI through trusted publishing (environment `pypi`) and creates the GitHub release.
-5. Write the release notes afterwards with `gh release edit <tag> --notes-file <file>`.
+Follow [RELEASING.md](RELEASING.md). The release workflow publishes to PyPI through trusted publishing (environment `pypi`) and creates the GitHub release.
 
 ## How it works
 
