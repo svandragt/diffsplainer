@@ -6,6 +6,7 @@
 """Exit 0 when <branch> is safe to push, or exit 1 and print the reason. Run it from inside the repo:
 uv run skill/diffsplainer-review/deploy-branch.py <branch>"""
 
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +35,14 @@ def github_repo():
     return f"{m[1]}/{m[2]}"
 
 
+def personal_owner():
+    """True when origin's GitHub owner is in the personal-owners file (one per line, `#` comments, any letter case)."""
+    file = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "diffsplainer" / "personal-owners"
+    lines = [s.strip().lower() for s in file.read_text().splitlines()] if file.is_file() else []
+    owners = {s for s in lines if s and not s.startswith("#")}
+    return bool(owners) and github_repo().split("/")[0].lower() in owners
+
+
 def workflow_matching(branch):
     """The first workflow file whose `on.push.branches` can match `branch`: a glob or `!` pattern matches any."""
     workflows = Path(out("git", "rev-parse", "--show-toplevel")) / ".github" / "workflows"
@@ -53,7 +62,11 @@ def workflow_matching(branch):
 
 
 def refusal(branch):
-    """Why `branch` must not be pushed, or None. Raises when a check cannot run."""
+    """Why `branch` must not be pushed, or None. Raises when a check cannot run. A personal repo may push any branch."""
+    if not branch:
+        return "error: no branch name"
+    if personal_owner():
+        return None
     if branch.lower() in DEPLOY_NAMES or branch.lower().endswith("-built"):
         return f"{branch} is a deploy branch name"
     override = Path(out("git", "rev-parse", "--git-common-dir")).resolve() / "info" / "deploy-branches"

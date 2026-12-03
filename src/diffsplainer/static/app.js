@@ -557,7 +557,7 @@ function renderReview() {
     general.append(label, text);
     box.append(general);
     const btn = button('', 'primary');
-    const pushBtn = button('Approve and push');
+    const pushBtn = button(info.branch === 'HEAD' ? 'Approve and push' : `Approve and push to origin/${info.branch}`);
     const err = h('span', 'err');
     const count = () => open.length + (text.value.trim() ? 1 : 0);
     const sync = () => {

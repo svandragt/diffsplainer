@@ -131,15 +131,19 @@ Both kinds of approval start the same way:
 
 After "Approve" (the newest round has no `push`), tell the person the commits are squashed and tested, and push only when they say so.
 
-After "Approve and push" (the newest round has `"push": true`), push without asking if every check below passes. If one fails, do not push: stop and tell the person which check failed and why.
+After "Approve and push" (the newest round has `"push": true`), push without asking if every check below passes. If one fails, do not push: stop and tell the person which check failed and why. The exception is check 2 refusing the branch itself, which is described under it.
 
 1. No entry has `status` `open`.
-2. From the repo root, `uv run <this skill's directory>/deploy-branch.py <branch>` exits 0, where `<branch>` is the output of `git branch --show-current`. If that prints nothing, HEAD is detached and this check fails. If the script exits 1, tell the person the reason it prints. The script refuses in these cases:
+2. From the repo root, `uv run <this skill's directory>/deploy-branch.py <branch>` exits 0, where `<branch>` is the output of `git branch --show-current`. If that prints nothing, HEAD is detached and this check fails. If the script exits 1, it prints the reason. The script refuses in these cases:
    - The branch is the default branch, or GitHub lists it as protected.
    - A workflow's `on.push.branches` lists the branch, or lists a glob or a `!` pattern, which matches every branch.
    - The branch is `production`, `preprod`, `staging`, `develop`, `master` or `main`, or its name ends in `-built`, in any letter case.
    - The person named the branch in `info/deploy-branches` in the repo's git common directory (`git rev-parse --git-common-dir`). The file lists one branch per line and is never committed.
    - It cannot check: the GitHub API fails, `origin` is not on GitHub, or a workflow file does not parse.
+
+   A personal repo skips all of these except an empty branch name: the script exits 0 for any other branch when the GitHub owner of `origin` is listed in `${XDG_CONFIG_HOME:-$HOME/.config}/diffsplainer/personal-owners`. The file has one owner per line, compared without regard to letter case, and ignores blank lines and lines that start with `#`. A missing or empty file lists no owner, so every repo is a work repo. If the owner cannot be read (`origin` is not on GitHub or has more than one push URL), the script refuses as "cannot check".
+
+   When the script refuses because the branch is a deploy, default, protected or workflow-triggered branch, or is in `info/deploy-branches`, a work repo never takes that push, so do not ask to push that branch. Name a feature branch from `summary`: a ticket key that matches `[A-Za-z0-9-]+` (for a URL, the key it ends in; omit it when there is none) plus a slug of `title`, such as `BH-740-restyle-buttons`, or the slug alone. Run `deploy-branch.py <feature-branch>` on it: if that exits 1, stop and tell the person the reason. On exit 0, say in one clause why the current branch cannot be pushed, and ask "Push N commit(s) (shas) to origin/<feature-branch>?". On a yes, push with `git push origin HEAD:refs/heads/<feature-branch>`, which creates or moves no local branch, and with no `-u`. When the script refuses because it cannot check, do not push: stop and report the failed check.
 3. The rebase ran without conflicts.
 4. The HEAD, merge-commit and tree checks above passed.
 5. The tests pass on the rebased result.

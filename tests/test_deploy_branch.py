@@ -24,9 +24,11 @@ def check(tmp_path, monkeypatch):
 
     The repo's `origin` is `remote`. GitHub (a fake `gh` first on PATH) reports `default` as the default branch and
     `protected` as the protected branches, or fails with `gh_fails`. `workflows` maps file names in
-    `.github/workflows/` to their text, and `override` is the text of `info/deploy-branches`."""
+    `.github/workflows/` to their text, `override` is the text of `info/deploy-branches`, and `owners` is the text of
+    the personal-owners file (absent when None). The config directory is a temp one, never the real one."""
     for k, v in {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -43,6 +45,7 @@ def check(tmp_path, monkeypatch):
         workflows=None,
         override=None,
         push_urls=(),
+        owners=None,
     ):
         if not path.exists():  # a test may run the script for several branches in one repo
             subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
@@ -52,6 +55,9 @@ def check(tmp_path, monkeypatch):
             for name, text in (workflows or {}).items():
                 (path / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
                 (path / ".github" / "workflows" / name).write_text(text)
+        if owners is not None:
+            (tmp_path / "config" / "diffsplainer").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "config" / "diffsplainer" / "personal-owners").write_text(owners)
         if override is not None:
             (path / ".git" / "info").mkdir(exist_ok=True)
             (path / ".git" / "info" / "deploy-branches").write_text(override)
@@ -232,3 +238,67 @@ def test_more_than_one_push_url_refuses_the_branch(check):
     done = check("fix-x", push_urls=["https://github.com/o/r.git", "https://github.com/o/s.git"])
     assert done.returncode == 1
     assert "more than one push URL" in done.stderr
+
+
+def test_a_personal_owner_may_push_main(check):
+    assert check("main", owners="o\n").returncode == 0
+
+
+def test_the_owner_is_compared_without_regard_to_case(check):
+    assert check("main", remote="git@github.com:Sander/r.git", owners="sANDER\n").returncode == 0
+
+
+def test_an_owner_that_is_not_listed_is_a_work_repo(check):
+    done = check("main", owners="someone-else\n")
+    assert done.returncode == 1
+    assert "deploy" in done.stderr
+
+
+def test_a_missing_or_empty_owners_file_lists_no_personal_owner(check):
+    assert check("main").returncode == 1
+    assert check("main", owners="").returncode == 1
+
+
+def test_comments_and_blank_lines_in_the_owners_file_are_ignored(check):
+    done = check("main", owners="# o\n\n   \n#o\nother\n")
+    assert done.returncode == 1
+    assert check("main", owners="# mine\n\n  o  \n").returncode == 0
+
+
+def test_a_personal_repo_may_push_any_branch_the_work_checks_would_refuse(check):
+    done = check(
+        "live",
+        protected=["live"],
+        default="live",
+        override="live\n",
+        workflows={"w.yml": push_on("branches: [live]")},
+        owners="o\n",
+    )
+    assert done.returncode == 0
+
+
+def test_a_personal_repo_makes_no_github_or_workflow_calls(check):
+    assert (
+        check("main", gh_fails=True, workflows={"w.yml": "on: [unclosed\n  push: {{\n"}, owners="o\n").returncode == 0
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"remote": "https://example.com/o/r.git"},
+        {"remote": "/srv/r.git"},
+        {"push_urls": ["https://github.com/o/r.git", "https://github.com/o/s.git"]},
+    ],
+)
+def test_a_personal_owner_does_not_help_when_the_origin_owner_cannot_be_read(check, kwargs):
+    done = check("main", owners="o\n", **kwargs)
+    assert done.returncode == 1
+    assert done.stderr.startswith("error")
+
+
+@pytest.mark.parametrize("owners", [None, "o\n"])
+def test_an_empty_branch_name_is_refused(check, owners):
+    done = check("", owners=owners)
+    assert done.returncode == 1
+    assert "no branch" in done.stderr
