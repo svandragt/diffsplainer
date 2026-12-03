@@ -56,7 +56,7 @@ If the file does not exist, there are no comments.
 3. For a `question` entry, set `reply` to the answer.
 4. Read the file again just before writing, because Diffsplainer may have added an entry or changed a status in the meantime. Change only `reply` on the entries you answered.
 5. Write the whole file to a temporary file in the same directory, then rename it over `review.json`.
-6. List the new commits with `git log --oneline <last reviews[].head>..HEAD`, and wait for the next review. The page shows them when the person reloads it.
+6. List the commits the page shows with `git log --oneline <newest approved commit>..HEAD` (from the merge-base with the upstream when nothing is approved), and wait for the next review. The page shows them when the person reloads it.
 
 ## Start the review
 
@@ -83,24 +83,21 @@ Then check that the plan exists: the file `plan` names, else `approach/<branch>.
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; mkdir -p "$gd/diffsplainer"
 if command -v diffsplainer >/dev/null; then app=diffsplainer; else app="uvx diffsplainer"; fi
-# up reads $port, not an argument: Claude Code replaces positional parameters in a skill.
-up() { curl -sf --max-time 1 -o /dev/null "http://localhost:$port/api/version"; }
-for port in $(seq 3000 3020); do
-  up && continue # a server already answers on this port
-  PORT=$port nohup $app --local >"$gd/diffsplainer/server.log" 2>&1 &
-  pid=$!
-  for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
-    up && { echo $pid >"$gd/diffsplainer/server.pid"; echo "http://localhost:$port"; break 2; }
-    kill -0 $pid 2>/dev/null || break # the process exited, so the port is busy
-    sleep 0.5
-  done
-  kill $pid 2>/dev/null
+# up reads PORT, not an argument: Claude Code replaces positional parameters in a skill.
+up() { curl -sf --max-time 1 -o /dev/null "http://localhost:${PORT:-3000}/api/version"; }
+nohup $app --local >"$gd/diffsplainer/server.log" 2>&1 &
+pid=$!
+for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
+  url="$(grep -a -m1 -o 'http://[^ ]*' "$gd/diffsplainer/server.log")"
+  [ -n "$url" ] && up && { echo "$url"; break; }
+  kill -0 $pid 2>/dev/null || break # the process exited without a working server
+  sleep 0.5
 done
 ```
 
-The app opens the page in the browser. Give the person the URL as well. The loop waits up to 20 seconds for each start to answer on its port. A port that another app uses makes the start fail, or already answers, so the loop tries the next one. If no port works, show the person the end of `server.log`.
+The app opens the page in the browser. Give the person the URL as well. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`.
 
-When the person approves, stop the server: `kill "$(cat "$gd/diffsplainer/server.pid")"`.
+Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
 ## Wait for the next review
 
@@ -119,7 +116,7 @@ elif [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo en
 
 If it prints `missing`, the count was never recorded or was lost. Ask the person whether they have ended a round, then record the count as in "Start the review". If it prints `open`, the person has not ended a round yet: say so in one line, answer anything else the message asks, and end your turn again. A file that is missing or mid-write counts as -1, so it prints `open`. If it prints `ended`, the wait has returned. Comments the person adds before they end the round are part of that round: answer them only after the wait returns.
 
-When the wait returns, check for approval first. The round's commits are `git log --format=%H <previous reviews[].head>..<newest reviews[].head>`, or all unpushed commits in the first round. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (answering with replies only leaves the range empty) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting, stop the server you started, and continue with "Push after approval". Otherwise start again at step 1.
+When the wait returns, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
 
 ## Push after approval
 
@@ -134,15 +131,19 @@ Both kinds of approval start the same way:
 
 After "Approve" (the newest round has no `push`), tell the person the commits are squashed and tested, and push only when they say so.
 
-After "Approve and push" (the newest round has `"push": true`), push without asking if every check below passes. If one fails, do not push: stop and tell the person which check failed and why.
+After "Approve and push" (the newest round has `"push": true`), push without asking if every check below passes. If one fails, do not push: stop and tell the person which check failed and why. The exception is check 2 refusing the branch itself, which is described under it.
 
 1. No entry has `status` `open`.
-2. From the repo root, `uv run <this skill's directory>/deploy-branch.py <branch>` exits 0, where `<branch>` is the output of `git branch --show-current`. If that prints nothing, HEAD is detached and this check fails. If the script exits 1, tell the person the reason it prints. The script refuses in these cases:
+2. From the repo root, `uv run <this skill's directory>/deploy-branch.py <branch>` exits 0, where `<branch>` is the output of `git branch --show-current`. If that prints nothing, HEAD is detached and this check fails. If the script exits 1, it prints the reason. The script refuses in these cases:
    - The branch is the default branch, or GitHub lists it as protected.
    - A workflow's `on.push.branches` lists the branch, or lists a glob or a `!` pattern, which matches every branch.
    - The branch is `production`, `preprod`, `staging`, `develop`, `master` or `main`, or its name ends in `-built`, in any letter case.
    - The person named the branch in `info/deploy-branches` in the repo's git common directory (`git rev-parse --git-common-dir`). The file lists one branch per line and is never committed.
    - It cannot check: the GitHub API fails, `origin` is not on GitHub, or a workflow file does not parse.
+
+   A personal repo skips all of these except an empty branch name: the script exits 0 for any other branch when the GitHub owner of `origin` is listed in `${XDG_CONFIG_HOME:-$HOME/.config}/diffsplainer/personal-owners`. The file has one owner per line, compared without regard to letter case, and ignores blank lines and lines that start with `#`. A missing or empty file lists no owner, so every repo is a work repo. If the owner cannot be read (`origin` is not on GitHub or has more than one push URL), the script refuses as "cannot check".
+
+   When the script refuses because the branch is a deploy, default, protected or workflow-triggered branch, or is in `info/deploy-branches`, a work repo never takes that push, so do not ask to push that branch. Name a feature branch from `summary`: a ticket key that matches `[A-Za-z0-9-]+` (for a URL, the key it ends in; omit it when there is none) plus a slug of `title`, such as `BH-740-restyle-buttons`, or the slug alone. Run `deploy-branch.py <feature-branch>` on it: if that exits 1, stop and tell the person the reason. On exit 0, say in one clause why the current branch cannot be pushed, and ask "Push N commit(s) (shas) to origin/<feature-branch>?". On a yes, push with `git push origin HEAD:refs/heads/<feature-branch>`, which creates or moves no local branch, and with no `-u`. When the script refuses because it cannot check, do not push: stop and report the failed check.
 3. The rebase ran without conflicts.
 4. The HEAD, merge-commit and tree checks above passed.
 5. The tests pass on the rebased result.

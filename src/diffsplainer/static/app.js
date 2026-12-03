@@ -36,6 +36,9 @@ function parsePr(text) {
   return m ? { owner: m[1], repo: m[2], num: m[3] } : null;
 }
 
+// `/local/<id>` is the local review of a repository registered with `diffsplainer --local`; the server maps the id to a path.
+const localId = () => location.pathname.match(/^\/local\/([0-9a-f]{12})\/?$/)?.[1] ?? null;
+
 // Replaces the page content. The observer lets go of the old diffs first, so it does not keep their tables in memory.
 function setApp(html) {
   lazy?.disconnect();
@@ -53,7 +56,8 @@ function fromLocation() {
     session = null;
     urlInput.value = '';
     document.title = 'Diffsplainer · PR review';
-    app.hidden = true; // until loadLocal knows whether this is the start page or a local review
+    if (!localId()) return setApp(emptyHtml);
+    app.hidden = true; // until loadLocal has the commits
     loadLocal(loadSeq);
     return;
   }
@@ -307,7 +311,10 @@ async function askTerm({ text, around, chunk }, a) {
   const ctl = (popAbort = new AbortController());
   const q = new URLSearchParams({ text, around });
   if (chunk) q.set('chunk', chunk);
-  if (session) for (const k of ['base', 'head']) q.set(k, session.info[k]); // the chunk id is in the range this page shows
+  if (session) {
+    for (const k of ['base', 'head']) q.set(k, session.info[k]); // the chunk id is in the range this page shows
+    q.set('repo', localId());
+  }
   try {
     const pr = parsePr(location.pathname);
     const res = await fetch(`${pr ? `/api/explain-term/${pr.owner}/${pr.repo}/${pr.num}` : '/api/local/explain-term'}?${q}`, { signal: ctl.signal });
@@ -382,10 +389,10 @@ const button = (label, cls = '') => Object.assign(h('button', `btn ${cls}`, labe
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const NO_SHA = 'Git could not tell which commit wrote this chunk, so it cannot go into the review.';
 
-// `/` is the start page in PR mode; with `--local` it is the commit review (`/api/local` answers 404 otherwise).
+// The commit review at `/local/<id>`; an id the server does not know gets its 404 message.
 async function loadLocal(seq, recorded = '') {
-  const res = await fetch('/api/local').catch(() => null);
-  if (!res || res.status === 404) return seq === loadSeq && setApp(emptyHtml);
+  const res = await fetch(`/api/local?repo=${localId()}`).catch(() => null);
+  if (!res) return seq === loadSeq && setApp('<div class="card">Could not reach Diffsplainer.</div>');
   const data = await res.json().catch(() => ({ error: `Error ${res.status}` })); // #app stays hidden until a setApp
   if (seq !== loadSeq) return;
   document.title = localTitle(data);
@@ -407,9 +414,10 @@ function renderAbout(info, count) {
   return [where, h('div', 'lbl', "Agent's summary"), h('h1', null, s.title ?? count), s.ticket && h('div', 'meta', s.ticket), s.body && h('p', 'summary-body', s.body)].filter(Boolean);
 }
 
+const SENT = 'Sent to the agent. The page updates when it answers.';
 function renderLocal({ local: info, files, review }, recorded) {
-  // draft: the general comment typed and not yet sent; recorded: only for the empty range it was shown for, because new commits need the controls
-  session = { info, review, chunks: new Map(), recorded: info.commits.length ? '' : recorded, draft: '' };
+  // draft: the general comment typed and not yet sent; recorded: kept for the empty range it was shown for and after a send, whose commits stay in the range; other new commits need the controls
+  session = { info, review, chunks: new Map(), recorded: info.commits.length && recorded !== SENT ? '' : recorded, draft: '' };
   files.forEach((f) => f.chunks.forEach((c) => session.chunks.set(c.id, { file: f.filename, c })));
   const n = info.commits.length;
   const sum = (key) => files.reduce((t, f) => t + f[key], 0);
@@ -431,7 +439,7 @@ function renderLocal({ local: info, files, review }, recorded) {
   renderReview();
   if (!n) return;
   if (lazy) document.querySelectorAll('.diff[data-lang]').forEach((el) => lazy.observe(el));
-  const q = new URLSearchParams({ base: info.base, head: info.head }); // the range this page shows: chunk ids belong to it
+  const q = new URLSearchParams({ repo: localId(), base: info.base, head: info.head }); // the range this page shows: chunk ids belong to it
   const prs = new URLSearchParams(location.search).get('prs');
   if (prs !== null) q.set('prs', prs);
   explain(`/api/local/explain?${q}`);
@@ -439,7 +447,7 @@ function renderLocal({ local: info, files, review }, recorded) {
 
 // Sends one review request. The answer is the new review data, which redraws the commits and the panel.
 async function postReview(body) {
-  const res = await fetch('/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await fetch(`/api/review?repo=${localId()}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const d = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(d.error || `Error ${res.status}`);
   session.review = d.review;
@@ -477,7 +485,7 @@ function watchAgent(ids) {
     return !e || e.reply != null || e.status === 'resolved'; // an entry that is gone has nothing left to wait for
   });
   const check = async () => {
-    const res = await fetch('/api/local').catch(() => null);
+    const res = await fetch(`/api/local?repo=${localId()}`).catch(() => null);
     const data = res?.ok ? await res.json().catch(() => null) : null;
     if (seq !== loadSeq) return; // another load replaced this page
     if (!data?.local || !Array.isArray(data.review?.entries) || !answered(data.review.entries)) return setTimeout(check, WATCH_MS);
@@ -538,7 +546,7 @@ function renderReview() {
     d.append(h('summary', null, `Resolved (${resolved.length})`), ...resolved.map(renderEntry));
     box.append(d);
   }
-  if (!info.commits.length && !entries.length && !session.recorded) return; // an agent that only replies leaves the range empty; the round still ends here
+  if (!info.commits.length && !entries.length && !session.recorded) return; // the range is empty when every commit is approved, and an agent's reply can still need a round to end here
   const foot = h('div', 'finish');
   if (session.recorded) foot.append(h('p', null, session.recorded));
   else {
@@ -550,7 +558,7 @@ function renderReview() {
     general.append(label, text);
     box.append(general);
     const btn = button('', 'primary');
-    const pushBtn = button('Approve and push');
+    const pushBtn = button(info.branch === 'HEAD' ? 'Approve and push' : `Approve and push to origin/${info.branch}`);
     const err = h('span', 'err');
     const count = () => open.length + (text.value.trim() ? 1 : 0);
     const sync = () => {
@@ -560,13 +568,13 @@ function renderReview() {
     };
     text.addEventListener('input', sync);
     sync();
-    btn.title = 'Records this HEAD, so the next run shows only commits after it';
+    btn.title = 'Records this HEAD; an approval also makes the next run show only commits after it';
     pushBtn.title = 'Records this HEAD and lets the agent push once its checks pass';
     const finish = (push) => async () => {
       btn.disabled = pushBtn.disabled = true;
       const approve = !count();
       const note = text.value.trim() ? text.value : '';
-      const recorded = `${approve ? (push ? 'Approved, push allowed' : 'Approved') : 'Sent to the agent'}. The next run shows only new commits.`;
+      const recorded = approve ? `${push ? 'Approved, push allowed' : 'Approved'}. The next run shows only new commits.` : SENT;
       if (note) {
         session.draft = ''; // the redraw after the post shows the entry, not the draft
         try { await postReview({ action: 'change', sha: info.head, file: '', lines: '', diff: '', body: note }); } catch (e) {

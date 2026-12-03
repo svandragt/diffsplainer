@@ -74,14 +74,22 @@ def ranges(repo: Path) -> tuple[str, str, str]:
     recorded for an unpushed head."""
     head = git(repo, "rev-parse", "HEAD").strip()
     merge_base = base = upstream_merge_base(repo)
-    # The newest review round's head, if it is a commit of this range, is where the next round starts. The value is
-    # from a file another program writes, so it must be a sha before it goes to git.
-    reviewed = review.last_head(review.read(repo))
-    if reviewed and is_ancestor(repo, base, reviewed) and is_ancestor(repo, reviewed, head):
-        base = reviewed
-    # A rebase that squashed the approved commits rewrote the reviewed head but left the tree: nothing new to review.
-    elif reviewed and run(repo, "diff", "--quiet", reviewed, head).returncode == 0:
+    # The newest approved commit, if it is a commit of this range, is where the next round starts: a round that only
+    # sent comments approved nothing, so its commits are shown again. The values are from a file another program
+    # writes, so they must be shas before they go to git.
+    approved = [s for s in review.read(repo)["approved"] if isinstance(s, str) and review.SHA_RE.fullmatch(s)]
+
+    def in_range(sha: str) -> bool:
+        return is_ancestor(repo, base, sha) and is_ancestor(repo, sha, head)
+
+    newest = approved[-1] if approved else None
+    if newest and in_range(newest):
+        base = newest
+    # A rebase that squashed the approved commits rewrote them but left the tree: nothing new to review.
+    elif newest and run(repo, "diff", "--quiet", newest, head).returncode == 0:
         base = head
+    else:  # a rebase or amend rewrote the newest ones: the newest approved commit that survived is still approved
+        base = next((s for s in reversed(approved) if in_range(s)), base)
     return merge_base, base, head
 
 
