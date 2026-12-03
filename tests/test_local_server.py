@@ -936,3 +936,15 @@ def test_a_git_failure_while_checking_the_range_is_a_500_and_writes_nothing(serv
     status, data = post(serve, {"action": "start", "head": local_repo.a})
     assert (status, "git repository" in data["error"]) == (500, True)
     assert review_file(local_repo) is None
+
+
+def test_no_open_flag_prints_the_url_and_opens_no_browser(start, repo, capsys):
+    url = f"http://localhost:{server.PORT}/local/{repos.id_of(repo.path)}"
+    assert start("--local", str(repo.path), "--no-open") == []
+    assert capsys.readouterr().out.splitlines()[0] == url
+
+
+def test_no_open_flag_before_the_path_opens_no_browser_when_a_server_runs(start, repo, monkeypatch):
+    monkeypatch.setattr(server, "running_server", lambda: {"registry": True})
+    assert start("--local", "--no-open", str(repo.path)) == []
+    assert list(repos.load().values()) == [str(repo.path)]
