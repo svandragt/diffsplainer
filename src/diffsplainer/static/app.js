@@ -414,9 +414,10 @@ function renderAbout(info, count) {
   return [where, h('div', 'lbl', "Agent's summary"), h('h1', null, s.title ?? count), s.ticket && h('div', 'meta', s.ticket), s.body && h('p', 'summary-body', s.body)].filter(Boolean);
 }
 
+const SENT = 'Sent to the agent. The page updates when it answers.';
 function renderLocal({ local: info, files, review }, recorded) {
-  // draft: the general comment typed and not yet sent; recorded: only for the empty range it was shown for, because new commits need the controls
-  session = { info, review, chunks: new Map(), recorded: info.commits.length ? '' : recorded, draft: '' };
+  // draft: the general comment typed and not yet sent; recorded: kept for the empty range it was shown for and after a send, whose commits stay in the range; other new commits need the controls
+  session = { info, review, chunks: new Map(), recorded: info.commits.length && recorded !== SENT ? '' : recorded, draft: '' };
   files.forEach((f) => f.chunks.forEach((c) => session.chunks.set(c.id, { file: f.filename, c })));
   const n = info.commits.length;
   const sum = (key) => files.reduce((t, f) => t + f[key], 0);
@@ -545,7 +546,7 @@ function renderReview() {
     d.append(h('summary', null, `Resolved (${resolved.length})`), ...resolved.map(renderEntry));
     box.append(d);
   }
-  if (!info.commits.length && !entries.length && !session.recorded) return; // an agent that only replies leaves the range empty; the round still ends here
+  if (!info.commits.length && !entries.length && !session.recorded) return; // the range is empty when every commit is approved, and an agent's reply can still need a round to end here
   const foot = h('div', 'finish');
   if (session.recorded) foot.append(h('p', null, session.recorded));
   else {
@@ -567,13 +568,13 @@ function renderReview() {
     };
     text.addEventListener('input', sync);
     sync();
-    btn.title = 'Records this HEAD, so the next run shows only commits after it';
+    btn.title = 'Records this HEAD; an approval also makes the next run show only commits after it';
     pushBtn.title = 'Records this HEAD and lets the agent push once its checks pass';
     const finish = (push) => async () => {
       btn.disabled = pushBtn.disabled = true;
       const approve = !count();
       const note = text.value.trim() ? text.value : '';
-      const recorded = `${approve ? (push ? 'Approved, push allowed' : 'Approved') : 'Sent to the agent'}. The next run shows only new commits.`;
+      const recorded = approve ? `${push ? 'Approved, push allowed' : 'Approved'}. The next run shows only new commits.` : SENT;
       if (note) {
         session.draft = ''; // the redraw after the post shows the entry, not the draft
         try { await postReview({ action: 'change', sha: info.head, file: '', lines: '', diff: '', body: note }); } catch (e) {

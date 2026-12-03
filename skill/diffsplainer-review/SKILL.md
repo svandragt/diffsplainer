@@ -56,7 +56,7 @@ If the file does not exist, there are no comments.
 3. For a `question` entry, set `reply` to the answer.
 4. Read the file again just before writing, because Diffsplainer may have added an entry or changed a status in the meantime. Change only `reply` on the entries you answered.
 5. Write the whole file to a temporary file in the same directory, then rename it over `review.json`.
-6. List the new commits with `git log --oneline <last reviews[].head>..HEAD`, and wait for the next review. The page shows them when the person reloads it.
+6. List the commits the page shows with `git log --oneline <newest approved commit>..HEAD` (from the merge-base with the upstream when nothing is approved), and wait for the next review. The page shows them when the person reloads it.
 
 ## Start the review
 
@@ -116,7 +116,7 @@ elif [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo en
 
 If it prints `missing`, the count was never recorded or was lost. Ask the person whether they have ended a round, then record the count as in "Start the review". If it prints `open`, the person has not ended a round yet: say so in one line, answer anything else the message asks, and end your turn again. A file that is missing or mid-write counts as -1, so it prints `open`. If it prints `ended`, the wait has returned. Comments the person adds before they end the round are part of that round: answer them only after the wait returns.
 
-When the wait returns, check for approval first. The round's commits are `git log --format=%H <previous reviews[].head>..<newest reviews[].head>`, or all unpushed commits in the first round. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (answering with replies only leaves the range empty) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
+When the wait returns, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
 
 ## Push after approval
 

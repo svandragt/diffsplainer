@@ -242,8 +242,8 @@ def test_a_general_comment_over_http_is_added_with_no_file_and_its_sha_must_be_i
     )
 
 
-def test_start_over_http_records_the_head_and_the_next_load_shows_only_new_commits(serve, local_repo):
-    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200
+def test_approving_over_http_records_the_head_and_the_next_load_shows_only_new_commits(serve, local_repo):
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     local_repo.dirty()
     local_repo.git("add", "-A")
     local_repo.git("commit", "-q", "-m", "fixup! Add greeting")
@@ -253,20 +253,32 @@ def test_start_over_http_records_the_head_and_the_next_load_shows_only_new_commi
 
 
 def answered_with_replies_only(serve, repo):
-    """A question, sent to the agent, which replies and commits nothing: the range is empty and the question is open."""
-    chunk = {"sha": repo.a, "file": "a.py", "lines": "11-12", "diff": "+added1", "quote": "added1", "body": "Why?"}
-    assert post(serve, {"action": "question", **chunk})[0] == 200
-    assert post(serve, {"action": "start", "head": repo.b})[0] == 200
+    """Every commit approved and a general comment left on the empty range, which is open."""
+    assert post(serve, {"action": "start", "head": repo.b, "approve": True})[0] == 200
     assert send(serve, "GET", "/api/local")[1]["local"]["commits"] == []
+    general = {"action": "change", "file": "", "lines": "", "diff": "", "body": "Why?", "sha": repo.b}
+    assert post(serve, general)[0] == 200
 
 
-def test_a_round_answered_with_replies_only_can_be_ended_at_the_current_head_and_approves_nothing(serve, local_repo):
+def test_a_round_that_only_sent_comments_keeps_its_commits_and_approving_it_approves_them(serve, local_repo):
+    general = {"action": "change", "file": "", "lines": "", "diff": "", "body": "Why?", "sha": local_repo.b}
+    assert post(serve, general)[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200  # the agent replies and commits nothing
+    assert [c["sha"] for c in send(serve, "GET", "/api/local")[1]["local"]["commits"]] == [local_repo.a, local_repo.b]
+    assert post(serve, {"action": "status", "id": "r1", "status": "resolved"})[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True, "push": True})[0] == 200
+    got = review_file(local_repo)
+    assert got["approved"] == [local_repo.a, local_repo.b]
+    assert got["reviews"][-1]["push"] is True
+
+
+def test_an_empty_range_can_be_ended_at_the_current_head_and_adds_no_approval(serve, local_repo):
     answered_with_replies_only(serve, local_repo)
     assert post(serve, {"action": "status", "id": "r1", "status": "resolved"})[0] == 200
     assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     got = review_file(local_repo)
     assert [r["head"] for r in got["reviews"]] == [local_repo.b, local_repo.b]
-    assert got["approved"] == []
+    assert got["approved"] == [local_repo.a, local_repo.b]  # what the first round approved, and nothing more
 
 
 def test_an_empty_range_takes_a_general_comment_at_the_current_head_and_no_other_commit(serve, local_repo):
@@ -277,7 +289,7 @@ def test_an_empty_range_takes_a_general_comment_at_the_current_head_and_no_other
     assert post(serve, {"action": "start", "head": local_repo.a})[0] == 400
     chunk = {"action": "change", "file": "a.py", "lines": "1", "diff": "+x", "body": "b"}
     assert post(serve, {**chunk, "sha": local_repo.b})[0] == 400  # a chunk entry names a commit of the range
-    assert len(review_file(local_repo)["entries"]) == 2  # the question and the general comment
+    assert len(review_file(local_repo)["entries"]) == 2  # the two general comments
 
 
 def test_approving_an_empty_range_is_a_400_while_an_entry_is_open(serve, local_repo):
@@ -538,7 +550,7 @@ def test_explaining_local_commits_gives_claude_the_earlier_merged_prs_on_the_cha
 
 
 def test_related_prs_start_at_the_upstream_merge_base_not_at_the_reviewed_head(serve, local_repo, fake_claude, github):
-    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     (local_repo.path / "new.txt").write_text("n\n")
     local_repo.commit("fixup! Add greeting")  # the range is now `b..HEAD`, and `b` is not on GitHub
     explain_events(serve)
