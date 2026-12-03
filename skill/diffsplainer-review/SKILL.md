@@ -60,7 +60,7 @@ If the file does not exist, there are no comments.
 
 ## Start the review
 
-When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, give the person a link to the page, then start the poll below. Do not ask the person to start Diffsplainer, and do not wait for them to say they have reviewed.
+When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, start the poll below, then end your turn with a link to the page. Do not ask the person to start Diffsplainer, and do not wait for them to say they have reviewed.
 
 Before you write the summary or start the server, record how many items `reviews` has. The poll below compares against this number, so a round that the person ends before the poll starts is not missed:
 
@@ -95,7 +95,7 @@ for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
 done
 ```
 
-`--no-open` stops the app from opening a browser tab, so the page does not appear without context. Tell the person what is ready and give the URL as a Markdown link, which is a button they click to open the page. Say which repository and branch it is for and how many commits it shows, for example: "Review of `<branch>` in `<repo>`, N commits: [Open Diffsplainer](<URL>)". Send this message as your last message of the turn, after you start the poll. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`.
+`--no-open` stops the app from opening a browser tab, so the page does not appear without context. Tell the person what is ready and give the URL as a Markdown link, which is a button they click to open the page. Say which repository and branch it is for and how many commits it shows, for example: "Review of `<branch>` in `<repo>`, N commits: [Open Diffsplainer](<URL>)". Send this message as your last message of the turn, after you start the poll. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`, and do not start the poll.
 
 Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
@@ -103,7 +103,7 @@ Leave the server running when the person approves: it also serves other reposito
 
 The person ends a round with "Send N comments to agent", "Approve" or "Approve and push", and Diffsplainer then adds an item to `reviews`. Nothing else tells you, so poll the file instead of waiting for the person to tell you. The same wait applies before the first review.
 
-Poll with a scheduled job, not a background command. A session with a background command still running shows as busy, so the person cannot see that it needs them. A scheduled job leaves the session idle between checks. In Claude Code, create it with `CronCreate` (`cron` `*/2 * * * *`, `recurring` true) and this prompt:
+Poll with a scheduled job, not a background command. A session with a background command still running shows as busy, so the person cannot see that it needs them. A scheduled job leaves the session idle between checks. In Claude Code, run `CronList` first and keep a Diffsplainer poll that already exists, because a resumed session may restore one. Otherwise create it with `CronCreate` (`cron` `*/2 * * * *`, `recurring` true) and this prompt:
 
 > Diffsplainer poll: run the check in "Wait for the next review" of the diffsplainer-review skill. If it prints `open`, reply with the word "open" and nothing else. If it prints `ended`, delete this job with `CronDelete` (`CronList` shows its id) and answer the round.
 
@@ -115,13 +115,14 @@ The check compares the number of items in `reviews` with the number in `reviews.
 gd="$(git rev-parse --absolute-git-dir)"; f="$gd/diffsplainer/review.json"
 c=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews", [])))' "$f" 2>/dev/null || echo -1)
 n=$(cat "$gd/diffsplainer/reviews.seen" 2>/dev/null)
-if [ -z "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo open # a lost count restarts here
-elif [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended; else echo open; fi
+case $n in ''|*[!0-9]*) # a lost count: record the current one and have the agent re-read the file
+  if [ "$c" -ge 0 ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended; else echo open; fi;;
+*) if [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended; else echo open; fi;; esac
 ```
 
-A file that is missing or mid-write counts as -1, so it prints `open`. Comments the person adds before they end the round are part of that round: answer them after the check prints `ended`, not as they appear. Delete the job too when the person tells you to stop, or when you stop waiting after an approval.
+A file that is missing or mid-write counts as -1, so it prints `open`, and a lost count prints `ended` once so that you read the file again. Comments the person adds before they end the round are part of that round: answer them after the check prints `ended`, not as they appear. Delete the job too when the person tells you to stop, or when you stop waiting after an approval.
 
-When the check prints `ended`, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Delete the poll and continue with "Push after approval". Otherwise start again at step 1.
+When the check prints `ended`, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Delete the poll and continue with "Push after approval". Otherwise answer the round from step 1, then create the poll again and end your turn with one line saying the round is answered.
 
 ## Push after approval
 
