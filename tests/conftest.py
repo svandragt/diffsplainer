@@ -11,6 +11,12 @@ import pytest
 from diffsplainer import server
 
 
+@pytest.fixture(autouse=True)
+def state_home(tmp_path, monkeypatch):
+    """The registry of local repositories lives in the XDG state directory; keep every test out of the real one."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 @pytest.fixture
 def serve():
     """The app's HTTP server on a free port; yields the server, whose port is `server_port`."""

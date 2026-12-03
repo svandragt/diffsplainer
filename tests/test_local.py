@@ -132,8 +132,22 @@ def write_review(repo, **data):
     review.path(repo.path).write_text(json.dumps(data))
 
 
-def test_second_round_shows_only_the_commits_after_the_reviewed_head(repo):
+def test_a_round_that_approved_nothing_keeps_its_commits_in_the_next_round(repo):
     review.start_review(repo.path, repo.b)
+    data = local.load(repo.path)
+    assert data["local"]["base"] == repo.base
+    assert [c["sha"] for c in data["local"]["commits"]] == [repo.a, repo.b]
+
+
+def test_the_next_round_starts_after_the_newest_approved_commit(repo):
+    review.start_review(repo.path, repo.b, approve=[repo.a])
+    data = local.load(repo.path)
+    assert data["local"]["base"] == repo.a
+    assert [c["sha"] for c in data["local"]["commits"]] == [repo.b]
+
+
+def test_second_round_shows_only_the_commits_after_the_reviewed_head(repo):
+    review.start_review(repo.path, repo.b, approve=[repo.a, repo.b])
     (repo.path / "gone.txt").write_text("x\n")
     fixup = repo.commit("fixup! Trim gone.txt and edit b.py")
     data = local.load(repo.path)
@@ -143,22 +157,37 @@ def test_second_round_shows_only_the_commits_after_the_reviewed_head(repo):
 
 
 def test_second_round_uses_the_newest_review(repo):
-    review.start_review(repo.path, repo.a)
-    review.start_review(repo.path, repo.b)
-    assert local.load(repo.path)["local"]["commits"] == []  # the reviewed head is HEAD: nothing new
+    review.start_review(repo.path, repo.a, approve=[repo.a])
+    review.start_review(repo.path, repo.b, approve=[repo.a, repo.b])
+    assert local.load(repo.path)["local"]["commits"] == []  # the newest approved commit is HEAD: nothing new
 
 
-def test_a_reviewed_head_that_is_not_an_ancestor_is_ignored(repo):
+def test_an_approved_commit_that_is_not_an_ancestor_is_ignored(repo):
     repo.git("switch", "-q", "-c", "other", repo.base)
     (repo.path / "other.txt").write_text("o\n")
     other = repo.commit("Other work")
-    review.start_review(repo.path, other)
+    review.start_review(repo.path, other, approve=[other])
     repo.git("switch", "-q", "main")
     assert local.load(repo.path)["local"]["base"] == repo.base
 
 
-def test_a_reviewed_head_rewritten_to_the_same_tree_leaves_nothing_to_review(repo):
-    review.start_review(repo.path, repo.b)
+def test_an_older_approved_commit_is_the_base_when_the_newest_was_rewritten_to_another_tree(repo):
+    review.start_review(repo.path, repo.b, approve=[repo.a, repo.b])
+    (repo.path / "new.txt").write_text("n\n")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "--amend", "-m", "Changed")
+    data = local.load(repo.path)
+    assert data["local"]["base"] == repo.a
+    assert [c["subject"] for c in data["local"]["commits"]] == ["Changed"]
+
+
+def test_an_approved_value_that_is_not_a_sha_is_ignored(repo):
+    write_review(repo, reviews=[], approved=["--output=x", 3, None], entries=[])
+    assert local.load(repo.path)["local"]["base"] == repo.base
+
+
+def test_an_approved_head_rewritten_to_the_same_tree_leaves_nothing_to_review(repo):
+    review.start_review(repo.path, repo.b, approve=[repo.a, repo.b])
     repo.git("commit", "-q", "--amend", "-m", "Squashed")  # same tree, new sha: what an autosquash rebase leaves
     data = local.load(repo.path)
     assert data["local"]["base"] == data["local"]["head"]
@@ -224,7 +253,7 @@ def test_load_tags_chunks_in_a_sha256_repository(repo, tmp_path):
 
 def test_load_names_the_merge_base_with_the_upstream_even_after_a_review_round(repo):
     assert local.load(repo.path)["local"]["merge_base"] == repo.base
-    review.start_review(repo.path, repo.b)
+    review.start_review(repo.path, repo.b, approve=[repo.a, repo.b])
     info = local.load(repo.path)["local"]
     assert (info["base"], info["merge_base"]) == (repo.b, repo.base)
 

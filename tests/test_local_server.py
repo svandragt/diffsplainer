@@ -6,14 +6,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from diffsplainer import context, local, server
+from diffsplainer import context, local, repos, server
 from diffsplainer import github as gh
 
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"}
 
 
 def send(serve, method, path, body=None, headers=None, length=None):
-    """One request; `headers` replace the defaults. Returns the status and the parsed JSON (or text) body."""
+    """One request; `headers` replace the defaults. Returns the status and the parsed JSON (or text) body.
+
+    A local route gets `repo=<serve.repo_id>` (set by the `local_repo` fixture) unless the path has a `repo` already."""
+    if getattr(serve, "repo_id", None) and path.startswith(("/api/local", "/api/review")) and "repo=" not in path:
+        path += ("&" if "?" in path else "?") + f"repo={serve.repo_id}"
     conn = http.client.HTTPConnection("127.0.0.1", serve.server_port, timeout=5)
     conn.putrequest(method, path, skip_host="Host" in (headers or {}))
     for k, v in (headers or {}).items():
@@ -36,8 +40,8 @@ def post(serve, body, length=None, **headers):
 
 
 @pytest.fixture
-def local_repo(repo, monkeypatch):
-    monkeypatch.setattr(server, "LOCAL_REPO", repo.path)
+def local_repo(repo, serve):
+    serve.repo_id = repos.register(repo.path)
     return repo
 
 
@@ -99,14 +103,64 @@ def test_api_local_reports_a_range_that_cannot_be_found(serve, local_repo):
         ("GET", "/api/review"),
     ],
 )
-def test_local_routes_are_404_in_pr_mode(serve, monkeypatch, method, path):
-    monkeypatch.setattr(server, "LOCAL_REPO", None)
+def test_local_routes_are_404_without_a_repo_even_when_repositories_are_registered(serve, repo, method, path):
+    repos.register(repo.path)
     assert send(serve, method, path)[0] == 404
 
 
-def test_posting_a_review_is_404_in_pr_mode(serve, monkeypatch):
-    monkeypatch.setattr(server, "LOCAL_REPO", None)
-    assert post(serve, {"action": "start", "head": "a" * 40})[0] == 404
+def test_posting_a_review_is_404_without_a_repo(serve, repo):
+    repos.register(repo.path)
+    assert post(serve, {"action": "start", "head": repo.b})[0] == 404
+
+
+@pytest.mark.parametrize(
+    "repo_id", ["0" * 12, "../x", "..%2Fx", "ABCDEF012345", "abcdef01234", "abcdef0123456", "0" * 12 + "%0A"]
+)
+def test_an_unknown_or_malformed_repo_id_is_404_on_every_local_route(serve, repo, repo_id):
+    repos.register(repo.path)
+    for path in ("/api/local", "/api/local/explain", "/api/local/explain-term?text=x"):
+        sep = "&" if "?" in path else "?"
+        assert send(serve, "GET", f"{path}{sep}repo={repo_id}")[0] == 404
+    assert send(serve, "POST", f"/api/review?repo={repo_id}", START, SAME_ORIGIN)[0] == 404
+    assert review_file(repo) is None
+
+
+def test_a_request_cannot_name_a_repository_by_path(serve, repo):
+    repos.register(repo.path)
+    assert send(serve, "GET", f"/api/local?repo={urllib.parse.quote(str(repo.path))}")[0] == 404
+
+
+def test_one_server_serves_two_repositories_and_writes_only_to_the_one_named(serve, repo, tmp_path):
+    other = tmp_path / "other"
+    repo.git("clone", "-q", str(tmp_path / "upstream.git"), str(other), cwd=tmp_path)
+    (other / "c.txt").write_text("c\n")
+    repo.git("add", "-A", cwd=other)
+    repo.git("commit", "-q", "-m", "Other repo commit", cwd=other)
+    id_a, id_b = repos.register(repo.path), repos.register(other)
+    assert id_a != id_b
+
+    def subjects(repo_id):
+        commits = send(serve, "GET", f"/api/local?repo={repo_id}")[1]["local"]["commits"]
+        return [c["subject"] for c in commits]
+
+    assert subjects(id_a) == ["Add greeting", "Trim gone.txt and edit b.py"]
+    assert subjects(id_b) == ["Other repo commit"]
+    status, _ = send(serve, "POST", f"/api/review?repo={id_a}", {**START, "head": repo.b}, SAME_ORIGIN)
+    assert status == 200
+    assert [r["head"] for r in review_file(repo)["reviews"]] == [repo.b]
+    assert not (other / ".git" / "diffsplainer").exists()
+
+
+def test_the_page_is_served_at_local_and_the_id(serve):
+    status, html = send(serve, "GET", "/local/0123456789ab?prs=0")
+    assert status == 200 and "<html" in html
+
+
+def test_a_corrupt_registry_means_no_repositories_and_the_server_answers_404(serve, repo):
+    p = repos.file()
+    p.parent.mkdir(parents=True)
+    p.write_text("{broken")
+    assert send(serve, "GET", f"/api/local?repo={'0' * 12}")[0] == 404
 
 
 def test_get_on_the_review_endpoint_is_405(serve, local_repo):
@@ -188,8 +242,8 @@ def test_a_general_comment_over_http_is_added_with_no_file_and_its_sha_must_be_i
     )
 
 
-def test_start_over_http_records_the_head_and_the_next_load_shows_only_new_commits(serve, local_repo):
-    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200
+def test_approving_over_http_records_the_head_and_the_next_load_shows_only_new_commits(serve, local_repo):
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     local_repo.dirty()
     local_repo.git("add", "-A")
     local_repo.git("commit", "-q", "-m", "fixup! Add greeting")
@@ -199,20 +253,32 @@ def test_start_over_http_records_the_head_and_the_next_load_shows_only_new_commi
 
 
 def answered_with_replies_only(serve, repo):
-    """A question, sent to the agent, which replies and commits nothing: the range is empty and the question is open."""
-    chunk = {"sha": repo.a, "file": "a.py", "lines": "11-12", "diff": "+added1", "quote": "added1", "body": "Why?"}
-    assert post(serve, {"action": "question", **chunk})[0] == 200
-    assert post(serve, {"action": "start", "head": repo.b})[0] == 200
+    """Every commit approved and a general comment left on the empty range, which is open."""
+    assert post(serve, {"action": "start", "head": repo.b, "approve": True})[0] == 200
     assert send(serve, "GET", "/api/local")[1]["local"]["commits"] == []
+    general = {"action": "change", "file": "", "lines": "", "diff": "", "body": "Why?", "sha": repo.b}
+    assert post(serve, general)[0] == 200
 
 
-def test_a_round_answered_with_replies_only_can_be_ended_at_the_current_head_and_approves_nothing(serve, local_repo):
+def test_a_round_that_only_sent_comments_keeps_its_commits_and_approving_it_approves_them(serve, local_repo):
+    general = {"action": "change", "file": "", "lines": "", "diff": "", "body": "Why?", "sha": local_repo.b}
+    assert post(serve, general)[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200  # the agent replies and commits nothing
+    assert [c["sha"] for c in send(serve, "GET", "/api/local")[1]["local"]["commits"]] == [local_repo.a, local_repo.b]
+    assert post(serve, {"action": "status", "id": "r1", "status": "resolved"})[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True, "push": True})[0] == 200
+    got = review_file(local_repo)
+    assert got["approved"] == [local_repo.a, local_repo.b]
+    assert got["reviews"][-1]["push"] is True
+
+
+def test_an_empty_range_can_be_ended_at_the_current_head_and_adds_no_approval(serve, local_repo):
     answered_with_replies_only(serve, local_repo)
     assert post(serve, {"action": "status", "id": "r1", "status": "resolved"})[0] == 200
     assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     got = review_file(local_repo)
     assert [r["head"] for r in got["reviews"]] == [local_repo.b, local_repo.b]
-    assert got["approved"] == []
+    assert got["approved"] == [local_repo.a, local_repo.b]  # what the first round approved, and nothing more
 
 
 def test_an_empty_range_takes_a_general_comment_at_the_current_head_and_no_other_commit(serve, local_repo):
@@ -223,7 +289,7 @@ def test_an_empty_range_takes_a_general_comment_at_the_current_head_and_no_other
     assert post(serve, {"action": "start", "head": local_repo.a})[0] == 400
     chunk = {"action": "change", "file": "a.py", "lines": "1", "diff": "+x", "body": "b"}
     assert post(serve, {**chunk, "sha": local_repo.b})[0] == 400  # a chunk entry names a commit of the range
-    assert len(review_file(local_repo)["entries"]) == 2  # the question and the general comment
+    assert len(review_file(local_repo)["entries"]) == 2  # the two general comments
 
 
 def test_approving_an_empty_range_is_a_400_while_an_entry_is_open(serve, local_repo):
@@ -277,8 +343,7 @@ def test_a_post_without_a_content_type_is_refused(serve, local_repo):
     assert review_file(local_repo) is None
 
 
-def test_a_post_with_a_foreign_host_is_refused_in_pr_mode_too(serve, monkeypatch):
-    monkeypatch.setattr(server, "LOCAL_REPO", None)
+def test_a_post_with_a_foreign_host_is_refused_without_a_repo_too(serve):
     assert post(serve, START, Host="attacker.example")[0] == 403
 
 
@@ -485,7 +550,7 @@ def test_explaining_local_commits_gives_claude_the_earlier_merged_prs_on_the_cha
 
 
 def test_related_prs_start_at_the_upstream_merge_base_not_at_the_reviewed_head(serve, local_repo, fake_claude, github):
-    assert post(serve, {"action": "start", "head": local_repo.b})[0] == 200
+    assert post(serve, {"action": "start", "head": local_repo.b, "approve": True})[0] == 200
     (local_repo.path / "new.txt").write_text("n\n")
     local_repo.commit("fixup! Add greeting")  # the range is now `b..HEAD`, and `b` is not on GitHub
     explain_events(serve)
@@ -756,26 +821,94 @@ def start(monkeypatch):
 
     monkeypatch.setattr(server, "ThreadingHTTPServer", FakeServer)
     monkeypatch.setattr(server.webbrowser, "open", opened.append)
-    monkeypatch.setattr(server, "LOCAL_REPO", None)
+    monkeypatch.setattr(server, "running_server", lambda: None)
 
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["diffsplainer", *args])
         server.main()
         return opened
 
+    run.opened = opened
     return run
 
 
-def test_local_flag_fixes_the_repository_and_opens_the_page(start, repo, capsys):
-    assert start("--local", str(repo.path)) == [f"http://localhost:{server.PORT}/"]
-    assert server.LOCAL_REPO == repo.path
-    assert str(repo.path) in capsys.readouterr().out
+def test_local_flag_registers_the_repository_prints_and_opens_its_page(start, repo, capsys):
+    repo_id = repos.id_of(repo.path)
+    url = f"http://localhost:{server.PORT}/local/{repo_id}"
+    assert start("--local", str(repo.path)) == [url]
+    assert repos.load() == {repo_id: str(repo.path)}
+    assert capsys.readouterr().out.splitlines()[0] == url  # the skill takes the first http line of the log
 
 
-def test_local_flag_without_a_path_reviews_the_current_directory(start, repo, monkeypatch):
+def test_local_flag_without_a_path_registers_the_current_directory(start, repo, monkeypatch):
     monkeypatch.chdir(repo.path)
     start("--local")
-    assert server.LOCAL_REPO == repo.path
+    assert list(repos.load().values()) == [str(repo.path)]
+
+
+def test_local_flag_with_a_running_server_opens_the_page_and_starts_no_server(start, repo, monkeypatch, capsys):
+    monkeypatch.setattr(server, "running_server", lambda: {"registry": True})
+    monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a: pytest.fail("a second server was started"))
+    url = f"http://localhost:{server.PORT}/local/{repos.id_of(repo.path)}"
+    assert start("--local", str(repo.path)) == [url]
+    assert capsys.readouterr().out == url + "\n"
+
+
+def test_pr_url_opens_in_the_running_server_without_starting_another(start, monkeypatch):
+    monkeypatch.setattr(server, "running_server", lambda: {"registry": True})
+    monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a: pytest.fail("a second server was started"))
+    assert start("https://github.com/owner/repo/pull/7") == [f"http://localhost:{server.PORT}/owner/repo/pull/7"]
+
+
+def test_running_server_returns_the_version_json_for_a_server_on_the_port_and_none_for_a_free_one(serve, monkeypatch):
+    monkeypatch.setattr(server, "PORT", serve.server_port)
+    assert server.running_server()["registry"] is True
+    serve.shutdown()
+    serve.server_close()
+    assert server.running_server() is None
+
+
+def test_running_server_is_none_for_another_app_that_answers_404(monkeypatch):
+    import http.server
+    import threading
+
+    other = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)  # answers 501/404, no JSON
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    monkeypatch.setattr(server, "PORT", other.server_port)
+    try:
+        assert server.running_server() is None
+    finally:
+        other.shutdown()
+        other.server_close()
+
+
+@pytest.mark.parametrize("args", [("--local",), ("https://github.com/owner/repo/pull/7",)])
+def test_an_older_server_on_the_port_makes_main_exit_without_opening_the_browser(start, repo, monkeypatch, args):
+    monkeypatch.chdir(repo.path)
+    monkeypatch.setattr(server, "running_server", lambda: {"version": "0.2.0", "commit": None})
+    with pytest.raises(SystemExit, match=f"An older Diffsplainer runs on port {server.PORT}. Stop it, then run this"):
+        start(*args)
+    assert not start.opened
+
+
+def test_losing_the_port_race_to_a_current_server_opens_the_page_instead(start, repo, monkeypatch):
+    answers = iter([None, {"registry": True}])
+    monkeypatch.setattr(server, "running_server", lambda: next(answers))
+
+    def busy(*a):
+        raise OSError("Address already in use")
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", busy)
+    assert start("--local", str(repo.path)) == [f"http://localhost:{server.PORT}/local/{repos.id_of(repo.path)}"]
+
+
+def test_a_failed_bind_with_no_server_answering_raises(start, monkeypatch):
+    def busy(*a):
+        raise OSError("Address already in use")
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", busy)
+    with pytest.raises(OSError):
+        start()
 
 
 def test_local_flag_with_a_path_that_is_not_a_repository_exits_with_the_reason(start, tmp_path):
@@ -789,16 +922,17 @@ def test_local_flag_on_a_branch_without_a_base_exits_with_the_reason(start, repo
     repo.git("branch", "-m", "main", "trunk")
     with pytest.raises(SystemExit, match="default branch"):
         start("--local", str(repo.path))
+    assert repos.load() == {}
 
 
-def test_a_pr_url_leaves_local_mode_off(start):
+def test_a_pr_url_registers_nothing(start):
     assert start("https://github.com/o/r/pull/1") == [f"http://localhost:{server.PORT}/o/r/pull/1"]
-    assert server.LOCAL_REPO is None
+    assert repos.load() == {}
 
 
-def test_a_git_failure_while_checking_the_range_is_a_500_and_writes_nothing(serve, local_repo, tmp_path, monkeypatch):
+def test_a_git_failure_while_checking_the_range_is_a_500_and_writes_nothing(serve, local_repo, tmp_path):
     (tmp_path / "gone").mkdir()
-    monkeypatch.setattr(server, "LOCAL_REPO", tmp_path / "gone")
+    serve.repo_id = repos.register(tmp_path / "gone")
     status, data = post(serve, {"action": "start", "head": local_repo.a})
     assert (status, "git repository" in data["error"]) == (500, True)
     assert review_file(local_repo) is None

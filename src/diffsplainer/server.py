@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
@@ -24,7 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import github as gh
-from . import local, review
+from . import local, repos, review
 from .claude import (
     ClaudeCancelled,
     ClaudeError,
@@ -60,7 +61,6 @@ LOCAL_ROUTES = ("/api/local", "/api/local/explain", "/api/local/explain-term", "
 # Any host, so GitHub Enterprise PR URLs work like they do in the bookmarklet
 CLI_PR_RE = re.compile(r"(?:^|/)((?!\.\.?/)[\w.-]+)/((?!\.\.?/)[\w.-]+)/pull/(\d+)(?:[/?#]|$)")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
-LOCAL_REPO: Path | None = None  # set by `--local`: the one repository the review routes read and write
 
 _pr_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 _explain_cache: OrderedDict[str, list] = OrderedDict()
@@ -166,9 +166,14 @@ def prompt_digest(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def page_range(query: dict) -> tuple[str, str]:
+def page_range(repo: Path, query: dict) -> tuple[str, str]:
     """The `base` and `head` the page sent, which must still be a range of the branch (a ValueError tells it to reload)."""
-    return local.pinned_range(LOCAL_REPO, query.get("base", [""])[0], query.get("head", [""])[0])
+    return local.pinned_range(repo, query.get("base", [""])[0], query.get("head", [""])[0])
+
+
+def query_repo(query: dict) -> Path | None:
+    """The registered repository the request's `repo` id names. The browser never sends a path."""
+    return repos.find(query.get("repo", [""])[0])
 
 
 class ClientGone(Exception):
@@ -216,17 +221,18 @@ class Handler(BaseHTTPRequestHandler):
                 ver = package_version("diffsplainer")
             except PackageNotFoundError:
                 ver = None
-            return self.send_json(200, {"version": ver, "commit": git_commit()})
+            return self.send_json(200, {"version": ver, "commit": git_commit(), "registry": True})
         if path in LOCAL_ROUTES:
-            if LOCAL_REPO is None:
-                return self.send_json(404, {"error": "Diffsplainer was not started with --local"})
+            query = parse_qs(url.query)
+            if (repo := query_repo(query)) is None:
+                return self.send_json(404, {"error": "Unknown repository. Register it with `diffsplainer --local`"})
             if path == "/api/review":
                 return self.send_json(405, {"error": "Use POST"})
             if path == "/api/local/explain-term":
-                return self.api_local_explain_term(parse_qs(url.query))
+                return self.api_local_explain_term(repo, query)
             if path == "/api/local":
-                return self.api_local()
-            return self.stream(lambda send, gone: self._explain_local(parse_qs(url.query), send, gone))
+                return self.api_local(repo)
+            return self.stream(lambda send, gone: self._explain_local(repo, query, send, gone))
         if m := PR_RE.match(path):
             return self.api_pr(m[1], m[2], int(m[3]))
         if m := EXPLAIN_RE.match(path):
@@ -263,7 +269,8 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # a refused request leaves its body unread
         if not self.host_allowed():
             return
-        if unquote(urlparse(self.path).path) != "/api/review" or LOCAL_REPO is None:
+        url = urlparse(self.path)
+        if unquote(url.path) != "/api/review" or (repo := query_repo(parse_qs(url.query))) is None:
             return self.send_json(404, {"error": "Not found"})
         # This writes into the repository's git directory, so a request must come from the app's own page. Unlike the
         # GET check, a missing Sec-Fetch-Site is refused, and a JSON body keeps simple cross-site form posts out.
@@ -283,11 +290,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "The body is not JSON"})
         try:
             try:
-                base, head = local.current_range(LOCAL_REPO)
-                shas = [c["sha"] for c in local.list_commits(LOCAL_REPO, base, head)]
+                base, head = local.current_range(repo)
+                shas = [c["sha"] for c in local.list_commits(repo, base, head)]
             except ValueError as e:  # git failed: not the request's fault
                 return self.send_json(500, {"error": str(e)})
-            data = review.apply(LOCAL_REPO, req, shas, head)
+            data = review.apply(repo, req, shas, head)
         except review.ReviewError as e:
             return self.send_json(409, {"error": str(e)})
         except ValueError as e:
@@ -296,9 +303,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- API -----------------------------------------------------------
 
-    def api_local(self):
+    def api_local(self, repo: Path):
         try:
-            data = local.load(LOCAL_REPO)
+            data = local.load(repo)
         except Exception as e:  # noqa: BLE001 - report any failure to the client
             return self.send_json(500, {"error": str(e)})
         self.send_json(200, data)
@@ -318,17 +325,17 @@ class Handler(BaseHTTPRequestHandler):
 
         self.answer_term(query, lambda: load_pr(owner, repo, num), "pr", head)
 
-    def api_local_explain_term(self, query: dict):
+    def api_local_explain_term(self, repo: Path, query: dict):
         try:
-            base, head = page_range(query)
+            base, head = page_range(repo, query)
         except ValueError as e:
             return self.send_json(400, {"error": str(e)})
 
         def key(data):  # the term prompt has the summary but no plan
             info = data["local"]
-            return f"local:{LOCAL_REPO}", info["base"], info["head"], prompt_digest(info["summary"])
+            return f"local:{repo}", info["base"], info["head"], prompt_digest(info["summary"])
 
-        self.answer_term(query, lambda: local.load(LOCAL_REPO, base, head), "local", key)
+        self.answer_term(query, lambda: local.load(repo, base, head), "local", key)
 
     def answer_term(self, query: dict, load, kind: str, head):
         """Explain one selected term. `load()` returns the PR or the local commits (`kind` is `pr` or `local`), and
@@ -448,9 +455,9 @@ class Handler(BaseHTTPRequestHandler):
 
         explain_changes(key, context, send, gone)
 
-    def _explain_local(self, query, send, gone):
+    def _explain_local(self, repo, query, send, gone):
         pr_limit = parse_pr_limit(query)
-        data = local.load(LOCAL_REPO, *page_range(query))  # a ValueError reaches the page as an error event
+        data = local.load(repo, *page_range(repo, query))  # a ValueError reaches the page as an error event
         info, files = data["local"], data["files"]
         changed = sum(f["additions"] + f["deletions"] for f in files if not f["generated"])
         if changed > MAX_CHANGED_LINES:
@@ -464,16 +471,16 @@ class Handler(BaseHTTPRequestHandler):
             )
         if not files:
             return send("done", {})
-        plan = local_plan(LOCAL_REPO, info["branch"], info["summary"])
+        plan = local_plan(repo, info["branch"], info["summary"])
         # The summary and the plan are in the prompt, so an edit to either needs new explanations.
-        key = f"local:{LOCAL_REPO}@{info['base']}..{info['head']}:{pr_limit}:{prompt_digest(info['summary'], plan)}"
+        key = f"local:{repo}@{info['base']}..{info['head']}:{pr_limit}:{prompt_digest(info['summary'], plan)}"
 
         def context():
             paths = [f["filename"] for f in files]
             send("status", {"message": "Loading project instructions and related PRs…"})
             with ThreadPoolExecutor(max_workers=2) as pool:
-                instr_f = pool.submit(local_instructions, LOCAL_REPO, paths)
-                rel_f = pool.submit(local_related_pulls, LOCAL_REPO, info["merge_base"], paths, pr_limit)
+                instr_f = pool.submit(local_instructions, repo, paths)
+                rel_f = pool.submit(local_related_pulls, repo, info["merge_base"], paths, pr_limit)
                 instructions, related = instr_f.result(), rel_f.result()
             return {"local": info, "plan": plan, "instructions": instructions, "related": related, "files": files}
 
@@ -574,16 +581,32 @@ def pr_path(arg: str) -> str | None:
     return m and f"/{m[1]}/{m[2]}/pull/{m[3]}"
 
 
+def running_server() -> dict | None:
+    """The `/api/version` JSON of whatever answers 200 on PORT, else None, so a second server cannot start."""
+    conn = http.client.HTTPConnection("localhost", PORT, timeout=1)  # not urllib, which sends this through a proxy
+    try:
+        conn.request("GET", "/api/version")
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        data = json.loads(resp.read())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+
+
 def main():
-    global LOCAL_REPO
     path = None
     if sys.argv[1:2] == ["--local"]:
-        LOCAL_REPO = Path(sys.argv[2] if len(sys.argv) > 2 else ".").resolve()
+        repo = Path(sys.argv[2] if len(sys.argv) > 2 else ".").resolve()
         try:
-            local.current_range(LOCAL_REPO)  # fail now, not on the first page load
+            local.current_range(repo)  # fail now, not on the first page load
         except (ValueError, review.ReviewError) as e:
             sys.exit(str(e))
-        path = "/"
+        path = f"/local/{repos.register(repo)}"
+        print(f"http://localhost:{PORT}{path}", flush=True)  # the skill reads the first URL of the log
     elif len(sys.argv) > 1:
         path = pr_path(sys.argv[1])
         if not path:
@@ -591,13 +614,22 @@ def main():
                 f"Not a pull request URL: {sys.argv[1]}\n"
                 "Usage: diffsplainer [https://github.com/owner/repo/pull/123 | --local [path]]"
             )
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    running = running_server()
+    if running is not None and not running.get("registry"):
+        sys.exit(f"An older Diffsplainer runs on port {PORT}. Stop it, then run this again.")
+    if path and running:
+        webbrowser.open(f"http://localhost:{PORT}{path}")
+        return
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:  # another instance may have bound the port since the check
+        if path and (running_server() or {}).get("registry"):
+            webbrowser.open(f"http://localhost:{PORT}{path}")
+            return
+        raise
     server.daemon_threads = True
-    if LOCAL_REPO:
-        print(f"Reviewing the unpushed commits of {LOCAL_REPO} on http://localhost:{PORT}")
-    else:
-        print(f"PR review app on http://localhost:{PORT}")
-        print(f"Open e.g. http://localhost:{PORT}/owner/repo/pull/123")
+    print(f"PR and local review app on http://localhost:{PORT}")
+    print(f"Open e.g. http://localhost:{PORT}/owner/repo/pull/123", flush=True)
     if path:
         webbrowser.open(f"http://localhost:{PORT}{path}")
     try:

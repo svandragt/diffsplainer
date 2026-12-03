@@ -69,13 +69,6 @@ def read(repo: Path) -> dict:
     return _parse(p, _raw(p))
 
 
-def last_head(data: dict) -> str | None:
-    """The HEAD sha of the newest review round, or None when it is missing or not a sha."""
-    newest = data["reviews"][-1] if data["reviews"] else None
-    head = newest.get("head") if isinstance(newest, dict) else None
-    return head if isinstance(head, str) and SHA_RE.fullmatch(head) else None
-
-
 def summary(data: dict) -> dict | None:
     """The agent's `summary` (`title`, `ticket`, `body` and `plan`, a path): each field a non-blank string or None, or
     None as a whole when nothing usable is there. A `plan` alone is not usable: the page and the prompt would show a
