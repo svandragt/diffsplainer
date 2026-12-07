@@ -148,7 +148,7 @@ After "Approve and push" (the newest round has `"push": true`), push without ask
 4. The HEAD, merge-commit and tree checks above passed.
 5. The tests pass on the rebased result.
 
-Push only this branch, to a remote branch of the same name: `git push origin HEAD:refs/heads/<branch>`, with `-u` when the branch has no upstream. A bare `git push` can push other branches or a differently named upstream, depending on `push.default`. Never use `--force`: the rebase changed only unpushed commits, so a rejected push means the remote changed. Stop and report it. When the push succeeds, list the pushed commits.
+Push only this branch, to a remote branch of the same name: `git push origin HEAD:refs/heads/<branch>`, with `-u` when the branch has no upstream. A bare `git push` can push other branches or a differently named upstream, depending on `push.default`. Never use `--force`: the rebase changed only unpushed commits, so a rejected push means the remote changed. Stop and report it. A rebase onto the base branch that only resolves conflicts in commits the person already approved and pushed is a different flow: the person approves only the conflict resolution, and the push uses `--force-with-lease`. Follow "Rebase of approved commits" in the `review-before-push` skill, and if that skill is not installed, stop and report it. When the push succeeds, list the pushed commits.
 
 ## Rules
 
@@ -156,4 +156,4 @@ Push only this branch, to a remote branch of the same name: `git push origin HEA
 - Keep every field you do not know, on every entry and at the top level.
 - Do not add, delete or reorder entries.
 - If the file is not valid JSON, do not write to it. Tell the person.
-- Never push, rebase or squash before the person approves. Then follow "Push after approval".
+- Never push, rebase or squash before the person approves. Then follow "Push after approval". The exception is a rebase onto the base branch that only resolves conflicts in commits the person already approved and pushed: follow "Rebase of approved commits" in the `review-before-push` skill.
