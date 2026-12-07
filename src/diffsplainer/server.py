@@ -599,39 +599,41 @@ def running_server() -> dict | None:
 
 def main():
     path = None
-    if sys.argv[1:2] == ["--local"]:
-        repo = Path(sys.argv[2] if len(sys.argv) > 2 else ".").resolve()
+    args = [a for a in sys.argv[1:] if a != "--no-open"]
+    open_page = (lambda url: None) if "--no-open" in sys.argv[1:] else webbrowser.open
+    if args[:1] == ["--local"]:
+        repo = Path(args[1] if len(args) > 1 else ".").resolve()
         try:
             local.current_range(repo)  # fail now, not on the first page load
         except (ValueError, review.ReviewError) as e:
             sys.exit(str(e))
         path = f"/local/{repos.register(repo)}"
         print(f"http://localhost:{PORT}{path}", flush=True)  # the skill reads the first URL of the log
-    elif len(sys.argv) > 1:
-        path = pr_path(sys.argv[1])
+    elif args:
+        path = pr_path(args[0])
         if not path:
             sys.exit(
-                f"Not a pull request URL: {sys.argv[1]}\n"
-                "Usage: diffsplainer [https://github.com/owner/repo/pull/123 | --local [path]]"
+                f"Not a pull request URL: {args[0]}\n"
+                "Usage: diffsplainer [https://github.com/owner/repo/pull/123 | --local [path]] [--no-open]"
             )
     running = running_server()
     if running is not None and not running.get("registry"):
         sys.exit(f"An older Diffsplainer runs on port {PORT}. Stop it, then run this again.")
     if path and running:
-        webbrowser.open(f"http://localhost:{PORT}{path}")
+        open_page(f"http://localhost:{PORT}{path}")
         return
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:  # another instance may have bound the port since the check
         if path and (running_server() or {}).get("registry"):
-            webbrowser.open(f"http://localhost:{PORT}{path}")
+            open_page(f"http://localhost:{PORT}{path}")
             return
         raise
     server.daemon_threads = True
     print(f"PR and local review app on http://localhost:{PORT}")
     print(f"Open e.g. http://localhost:{PORT}/owner/repo/pull/123", flush=True)
     if path:
-        webbrowser.open(f"http://localhost:{PORT}{path}")
+        open_page(f"http://localhost:{PORT}{path}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

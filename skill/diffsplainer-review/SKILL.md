@@ -60,9 +60,9 @@ If the file does not exist, there are no comments.
 
 ## Start the review
 
-When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, then wait as described below. Do not ask the person to start Diffsplainer.
+When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, start the wait below, then end your turn with a link to the page. Do not ask the person to start Diffsplainer, and do not wait for them to say they have reviewed.
 
-Before you write the summary or start the server, record how many items `reviews` has. The check below compares against this number, so a round that the person ends before you end your turn is not missed:
+Before you write the summary or start the server, record how many items `reviews` has. The wait below compares against this number, so a round that the person ends before the wait starts is not missed:
 
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; mkdir -p "$gd/diffsplainer"
@@ -85,7 +85,7 @@ gd="$(git rev-parse --absolute-git-dir)"; mkdir -p "$gd/diffsplainer"
 if command -v diffsplainer >/dev/null; then app=diffsplainer; else app="uvx diffsplainer"; fi
 # up reads PORT, not an argument: Claude Code replaces positional parameters in a skill.
 up() { curl -sf --max-time 1 -o /dev/null "http://localhost:${PORT:-3000}/api/version"; }
-nohup $app --local >"$gd/diffsplainer/server.log" 2>&1 &
+nohup $app --local --no-open >"$gd/diffsplainer/server.log" 2>&1 &
 pid=$!
 for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
   url="$(grep -a -m1 -o 'http://[^ ]*' "$gd/diffsplainer/server.log")"
@@ -95,28 +95,30 @@ for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
 done
 ```
 
-The app opens the page in the browser. Give the person the URL as well. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`.
+`--no-open` stops the app from opening a browser tab, so the page does not appear without context. Tell the person what is ready and give the URL as a Markdown link, which is a button they click to open the page. Say which repository and branch it is for and how many commits it shows, for example: "Review of `<branch>` in `<repo>`, N commits: [Open Diffsplainer](<URL>)". Send this message as your last message of the turn, after you start the wait. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`, and do not start the wait.
 
 Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
 ## Wait for the next review
 
-The person ends a round with "Send N comments to agent", "Approve" or "Approve and push", and Diffsplainer then adds an item to `reviews`. The same wait applies before the first review.
+The person ends a round with "Send N comments to agent", "Approve" or "Approve and push", and Diffsplainer then adds an item to `reviews`. Nothing else tells you, so watch the file instead of waiting for the person to tell you. The same wait applies before the first review.
 
-To wait, end your turn with one line, such as "Ready for review in Diffsplainer: <URL>. Message me here when you end a round." Do not watch the file with a background task. A session with a background task still running shows as busy, so the person cannot see that it needs them, and the wait ends without a word when the task times out or the session restarts. The person tells you when they have ended a round.
-
-On the person's next message, check whether `reviews` has more items than the number in `reviews.seen`, which you recorded before you started the server. The check writes the new count there, so the next check compares against this round:
+Wait with your harness's background wait, so you use nothing while you wait; in Claude Code, that is the Monitor tool. Run this, which returns when `reviews` has more items than the number in `reviews.seen`, the number you recorded before you started the server. It writes the new count there, so a round that the person ends while you answer is not missed by the next wait:
 
 ```sh
 gd="$(git rev-parse --absolute-git-dir)"; f="$gd/diffsplainer/review.json"
-c=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews", [])))' "$f" 2>/dev/null || echo -1)
-if ! n=$(cat "$gd/diffsplainer/reviews.seen" 2>/dev/null) || [ -z "$n" ]; then echo missing
-elif [ "$c" -gt "$n" ]; then echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended; else echo open; fi
+count() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("reviews", [])))' "$f" 2>/dev/null || echo -1; }
+n=$(cat "$gd/diffsplainer/reviews.seen" 2>/dev/null)
+case $n in ''|*[!0-9]*) n=-2;; esac # a lost count returns at once, so you read the file again
+until c=$(count); [ "$c" -ge 0 ] && [ "$c" -gt "$n" ]; do sleep 20; done
+echo "$c" >"$gd/diffsplainer/reviews.seen"; echo ended
 ```
 
-If it prints `missing`, the count was never recorded or was lost. Ask the person whether they have ended a round, then record the count as in "Start the review". If it prints `open`, the person has not ended a round yet: say so in one line, answer anything else the message asks, and end your turn again. A file that is missing or mid-write counts as -1, so it prints `open`. If it prints `ended`, the wait has returned. Comments the person adds before they end the round are part of that round: answer them only after the wait returns.
+A file that is missing or mid-write counts as -1, so the wait continues. Comments the person adds before they end the round are part of that round: answer them after the wait returns, not as they appear.
 
-When the wait returns, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Stop waiting and continue with "Push after approval". Otherwise start again at step 1.
+A session with a background task running shows as busy, so the person cannot see that it waits for them. Mark the wait where the harness allows it. In T3 Code, read this thread's title (`t3_thread_list` with `allProjects` and `statuses` `["running"]`: the row whose `threadId` is `currentThreadId`), then rename it with `t3_thread_update` to `⏳ Review: <title>`, and keep the old title in `$gd/diffsplainer/title.orig`. Rename it back, and delete `title.orig`, when the wait returns or you stop waiting. If `title.orig` exists when you start a wait, a marker from an earlier wait is still set: restore that title first.
+
+When the wait returns, check for approval first. The round's commits are `git log --format=%H <newest approved commit>..<newest reviews[].head>`, or from the merge-base with the upstream when nothing is approved. A round that only sent comments approved nothing, so its commits are in the next round too. If the newest round has no entry with `status` `open` and every commit of the round is in `approved`, the person approved the work. A round with no commits (every commit is already approved) has nothing to approve, so with no open entry it counts as approval too: the person can end it only with "Approve" or "Approve and push". Restore the title and continue with "Push after approval". Otherwise answer the round from step 1, then start the wait again, mark it again and end your turn with one line saying the round is answered.
 
 ## Push after approval
 
