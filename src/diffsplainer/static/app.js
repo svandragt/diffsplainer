@@ -389,6 +389,7 @@ const h = (tag, cls, text) => {
 };
 
 // The agent's verdict on the explainer's note with this exact text, in a local review only. The agent writes it, so it goes in as text.
+// shortcut: two notes with the same text share one verdict; key by chunk id if that shows up in practice.
 function verdictEl(note) {
   const v = session?.info.verdicts.find((x) => x.note === note);
   if (!v) return [];
