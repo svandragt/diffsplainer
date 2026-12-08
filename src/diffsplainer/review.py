@@ -80,6 +80,20 @@ def summary(data: dict) -> dict | None:
     return got if any(v for k, v in got.items() if k != "plan") else None
 
 
+def verdicts(data: dict) -> list[dict]:
+    """The agent's `verdicts`: `{"note", "verdict"}` pairs, the agent's answers to the explainer's notes, shown by the
+    page under the note with the same text. Only items with two non-blank strings are kept. The agent writes them and
+    Diffsplainer never does, so no other type is trusted."""
+    raw = data.get("verdicts")
+    if not isinstance(raw, list):
+        return []
+    return [
+        {"note": v["note"], "verdict": v["verdict"]}
+        for v in raw
+        if isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k].strip() for k in ("note", "verdict"))
+    ]
+
+
 def update(repo: Path, change, attempts: int = 5) -> dict:
     """Let `change(data)` edit the file's data and write it back atomically. Returns the new data.
 

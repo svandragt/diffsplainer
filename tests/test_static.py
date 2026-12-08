@@ -88,3 +88,14 @@ def test_skill_shell_has_no_positional_parameters():
     # Claude Code replaces $1, $2 and $ARGUMENTS in a skill body with the skill's arguments.
     skill = (Path(__file__).parent.parent / "skill" / "diffsplainer-review" / "SKILL.md").read_text()
     assert re.findall(r"\$(?:\d|ARGUMENTS\b|\{\d)", skill) == []
+
+
+def test_the_verdict_line_is_set_as_text_only_in_a_local_review_and_under_each_note():
+    js = (server.STATIC / "app.js").read_text()
+    body = re.search(r"function verdictEl\(note\) \{(.*?)\n\}", js, re.DOTALL).group(1)
+    assert "session?.info.verdicts" in body  # PR mode has no session, so no verdict
+    assert "innerHTML" not in body and "v.verdict" in body  # the agent writes it: a text node, never HTML
+    assert (
+        "verdictEl(c.concern)" in js and "verdictEl(o.review_focus[i])" in js
+    )  # under the Check note and each focus item
+    assert re.search(r"\.verdict\b", (server.STATIC / "style.css").read_text())

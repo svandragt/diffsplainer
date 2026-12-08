@@ -20,6 +20,7 @@ If the file does not exist, there are no comments.
   "reviews": [{"head": "<sha>", "at": "<ISO time>", "push": true}],
   "approved": ["<commit sha>"],
   "summary": {"title": "<what the commits do>", "ticket": "<key or URL, or null>", "body": "<the goal and the approach>", "plan": "<absolute path to the plan, or null>"},
+  "verdicts": [{"note": "<the note's text, exactly>", "verdict": "<what you checked and found>"}],
   "entries": [
     {
       "id": "r1",
@@ -46,6 +47,7 @@ If the file does not exist, there are no comments.
 - `reply` is `null` until you answer.
 - `summary` is yours, and it is optional. The page shows it at the top, and Claude reads it as the description of the work. Each field is a string or `null`.
 - `summary.plan` is optional: the absolute path to the plan, a `.md` file, when the plan is not `approach/<branch>.md` in this repo's git directory (a plan shared with another repo, for example). Diffsplainer reads it before `approach/<branch>.md`, and uses the branch file when `plan` is not an existing, readable `.md` file. It counts only next to a `title`, `ticket` or `body`.
+- `verdicts` is yours, and it is optional. Each item answers one note of the explainer: `note` is the text of a Check note or a Review focus item exactly as `notes.py` prints it, and `verdict` is one or two sentences on what you checked and found. The page shows each verdict under the note with the same text, marked "Agent", and shows nothing under a note without one. A verdict never opens an entry, so it never blocks approval. A new explanation (a new commit, or a change to `summary` or the plan) has new notes, so your verdicts for the old ones no longer show.
 - `reviews` lists the HEAD of each review round. `approved` lists approved commits. Diffsplainer fills it only when the person clicks "Approve" or "Approve and push", which adds every commit of that round at once and is possible only when no entry is open.
 - `push` is `true` on a round the person ended with "Approve and push", and is absent on every other round. It allows you to push that round's head once the checks in "Push after approval" pass.
 
@@ -60,7 +62,7 @@ If the file does not exist, there are no comments.
 
 ## Start the review
 
-When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, start the wait below, then end your turn with a link to the page. Do not ask the person to start Diffsplainer, and do not wait for them to say they have reviewed.
+When you list your unpushed commits for the person's review, record the review count, write the summary, start Diffsplainer yourself in the background, check the explainer's notes, start the wait below, then end your turn with a link to the page. Do not ask the person to start Diffsplainer, and do not wait for them to say they have reviewed.
 
 Before you write the summary or start the server, record how many items `reviews` has. The wait below compares against this number, so a round that the person ends before the wait starts is not missed:
 
@@ -95,7 +97,16 @@ for _ in $(seq 40); do # up to 20 s: the first uvx run installs the package
 done
 ```
 
-`--no-open` stops the app from opening a browser tab, so the page does not appear without context. Tell the person what is ready and give the URL as a Markdown link, which is a button they click to open the page. Say which repository and branch it is for and how many commits it shows, for example: "Review of `<branch>` in `<repo>`, N commits: [Open Diffsplainer](<URL>)". Send this message as your last message of the turn, after you start the wait. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`, and do not start the wait.
+`--no-open` stops the app from opening a browser tab, so the page does not appear without context. `--local` registers this repository with the Diffsplainer server that already answers on the port, prints the page's URL and exits. When no server answers, the process becomes the server and stays running. Either way the person gets one URL for this repository. After upgrading Diffsplainer, restart the central server (for example `systemctl --user restart diffsplainer`), because `--local` refuses an older server. If the loop prints no URL, show the person the end of `server.log`, and do not start the wait.
+
+Then check the notes the explainer wrote for these commits, before you hand over the link. The explainer runs without tools, so its Check notes (one per chunk) and Review focus items are questions it cannot answer, and you can:
+
+1. Run `uv run <this skill's directory>/notes.py <URL>`, with the URL the loop printed. It waits for the explanation, which takes about a minute on a medium range, and prints a JSON list of `{"note", "kind", "file", "lines"}`. `kind` is `check` or `focus`, and `file` and `lines` are `null` for a focus item. If it fails, hand over the link without verdicts and say so.
+2. Check each note with your tools: read the code, search it, run the tests. Decide whether the note holds.
+3. If a note shows a real problem, fix it with a fixup commit, running the tests first. Then add the fixed problem to `summary.body`, and only after that run `notes.py` once more, because a change to `summary` gives new explanations, and verdicts written for an earlier run would not match their notes. The new head gives new notes: check them too. This is the one extra pass. If it shows another problem, do not fix it, because a fix would need a third run: say it in that note's verdict.
+4. Write `verdicts` for the notes of the last run only, one item per note you checked, with `note` copied exactly. Write it like the summary: read the file, change only `verdicts`, write a temporary file in the same directory and rename it over `review.json`.
+
+Tell the person what is ready and give the URL as a Markdown link, which is a button they click to open the page. Say which repository and branch it is for and how many commits it shows, for example: "Review of `<branch>` in `<repo>`, N commits: [Open Diffsplainer](<URL>)". If you fixed a problem, say which. Send this message as your last message of the turn, after you start the wait.
 
 Leave the server running when the person approves: it also serves other repositories and PR reviews.
 
@@ -154,7 +165,7 @@ Push only this branch, to a remote branch of the same name: `git push origin HEA
 
 ## Rules
 
-- Write only `reply` on the entries and the top-level `summary`. Never change `status`, `body`, `quote`, `diff`, `sha`, `lines`, `id`, `created`, `reviews` or `approved`. The person resolves entries and approves commits ("Approve" or "Approve and push") in Diffsplainer.
+- Write only `reply` on the entries and the top-level `summary` and `verdicts`. Never change `status`, `body`, `quote`, `diff`, `sha`, `lines`, `id`, `created`, `reviews` or `approved`. The person resolves entries and approves commits ("Approve" or "Approve and push") in Diffsplainer.
 - Keep every field you do not know, on every entry and at the top level.
 - Do not add, delete or reorder entries.
 - If the file is not valid JSON, do not write to it. Tell the person.
