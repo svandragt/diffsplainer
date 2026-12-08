@@ -273,8 +273,11 @@ class Handler(BaseHTTPRequestHandler):
         if unquote(url.path) != "/api/review" or (repo := query_repo(parse_qs(url.query))) is None:
             return self.send_json(404, {"error": "Not found"})
         # This writes into the repository's git directory, so a request must come from the app's own page. Unlike the
-        # GET check, a missing Sec-Fetch-Site is refused, and a JSON body keeps simple cross-site form posts out.
-        if self.headers.get("Sec-Fetch-Site") != "same-origin":
+        # GET check, a missing Sec-Fetch-Site is refused unless Origin is this server, and a JSON body keeps simple
+        # cross-site form posts out.
+        site, origin, host = (self.headers.get(h) for h in ("Sec-Fetch-Site", "Origin", "Host"))
+        if not (site == "same-origin" or site is None and origin == f"http://{host}"):
+            self.log_message("refused review: Sec-Fetch-Site=%r Origin=%r Host=%r", site, origin, host)
             return self.send_json(403, {"error": "Diffsplainer only accepts reviews from its own page"})
         if self.headers.get_content_type() != "application/json":
             return self.send_json(415, {"error": "Send the review as application/json"})

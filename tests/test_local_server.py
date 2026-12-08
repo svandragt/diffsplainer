@@ -331,10 +331,32 @@ def test_a_post_that_is_not_from_the_apps_own_page_is_refused_and_writes_nothing
     assert review_file(local_repo) is None
 
 
-def test_a_post_without_a_sec_fetch_site_header_is_refused(serve, local_repo):
-    body = {**START, "head": local_repo.a}
-    assert send(serve, "POST", "/api/review", body, {"Content-Type": "application/json"})[0] == 403
+@pytest.mark.parametrize(
+    "origin", [None, "null", "http://attacker.example", "https://127.0.0.1:{port}", "http://127.0.0.1:{other}"]
+)
+def test_a_post_without_sec_fetch_site_and_a_foreign_origin_is_refused(serve, local_repo, origin):
+    headers = {"Content-Type": "application/json"}
+    if origin:
+        headers["Origin"] = origin.format(port=serve.server_port, other=serve.server_port + 1)
+    assert send(serve, "POST", "/api/review", {**START, "head": local_repo.a}, headers)[0] == 403
     assert review_file(local_repo) is None
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site", "none"])
+def test_a_post_from_its_own_origin_marked_as_another_site_is_refused(serve, local_repo, site):
+    headers = {
+        "Content-Type": "application/json",
+        "Sec-Fetch-Site": site,
+        "Origin": f"http://127.0.0.1:{serve.server_port}",
+    }
+    assert send(serve, "POST", "/api/review", {**START, "head": local_repo.a}, headers)[0] == 403
+    assert review_file(local_repo) is None
+
+
+def test_a_post_without_sec_fetch_site_from_its_own_origin_is_saved(serve, local_repo):
+    headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{serve.server_port}"}
+    assert send(serve, "POST", "/api/review", {**START, "head": local_repo.a}, headers)[0] == 200
+    assert review_file(local_repo) is not None
 
 
 def test_a_post_without_a_content_type_is_refused(serve, local_repo):
