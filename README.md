@@ -79,7 +79,7 @@ Opening the same PR again reuses the explanations while its commits stay the sam
 
 Code in the diff is syntax-highlighted for common languages, chosen by file extension.
 
-PRs over 1,000 changed lines show the diff without explanations. Set `MAX_CHANGED_LINES` to change the limit. Lockfiles such as `package-lock.json` and `composer.lock` (and, in a local review, files marked `linguist-generated` in `.gitattributes`) show collapsed, are not explained and do not count toward the limit.
+PRs over 1,000 changed lines show the diff without explanations. Set `MAX_CHANGED_LINES` to change the limit. Lockfiles such as `package-lock.json` and `composer.lock` (and, in a local review, files marked `linguist-generated` in `.gitattributes`) show collapsed, are not explained and do not count toward the limit. To bring a larger change under the limit, select **Exclude** on a file's heading: that file is treated the same way. **Include** puts it back. The excluded files are kept in the address as `skip` parameters.
 
 ## Configuration
 

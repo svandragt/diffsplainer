@@ -60,6 +60,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 16px; }
 .file-head .stat { margin-left: auto; white-space: nowrap; }
 .file-head .tag { font-family: system-ui; font-size: 11px; padding: 0 6px; border: 1px solid var(--border); border-radius: 99px; color: var(--muted); }
 .file-head .note { font-family: system-ui; font-size: 12px; color: var(--muted); }
+.file-head .skip-toggle { font-family: system-ui; font-size: 12px; padding: 0 8px; }
 /* A generated file is a <details>: its head is the <summary>, and its chunks have no explanation column. */
 summary.file-head { cursor: pointer; }
 summary.file-head::-webkit-details-marker { display: none; }

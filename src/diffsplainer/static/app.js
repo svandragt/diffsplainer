@@ -27,6 +27,21 @@ app.addEventListener('click', (e) => {
 });
 const emptyHtml = app.innerHTML;
 
+// Files the reader excluded: `skip` parameters in the page address, sent on to the explain request.
+const skipped = () => new URLSearchParams(location.search).getAll('skip');
+const markSkipped = (files) => files.forEach((f) => { f.skipped = !f.generated && skipped().includes(f.filename); });
+app.addEventListener('click', (e) => {
+  const btn = e.target.closest('.skip-toggle');
+  if (!btn) return;
+  e.preventDefault(); // the button sits in a <summary>, which would open or close the file
+  const q = new URLSearchParams(location.search);
+  const rest = q.getAll('skip').filter((n) => n !== btn.dataset.file);
+  q.delete('skip');
+  (rest.length < skipped().length ? rest : [...rest, btn.dataset.file]).forEach((n) => q.append('skip', n));
+  history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}`);
+  fromLocation();
+});
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Tiny, safe markdown: `code` and **bold** only.
 const md = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
@@ -90,9 +105,13 @@ async function load({ owner, repo, num }) {
     return;
   }
   document.title = `#${data.pr.number} ${data.pr.title} · Diffsplainer`;
+  markSkipped(data.files);
   render(data);
+  const q = new URLSearchParams();
   const prs = new URLSearchParams(location.search).get('prs');
-  explain(`/api/explain/${owner}/${repo}/${num}${prs === null ? '' : `?prs=${encodeURIComponent(prs)}`}`);
+  if (prs !== null) q.set('prs', prs);
+  skipped().forEach((n) => q.append('skip', n));
+  explain(`/api/explain/${owner}/${repo}/${num}${q.size ? `?${q}` : ''}`);
 }
 
 const skeletonCards = `<div class="split">
@@ -163,16 +182,19 @@ const lazy = typeof Prism === 'undefined' ? null : new IntersectionObserver((ent
   highlight(e.target);
 }), { rootMargin: '200px' });
 
-// A generated file (a lockfile, say) is not explained: it starts collapsed, with a note, and its chunks get no skeleton.
+// A generated or excluded file is not explained: it starts collapsed, with a note, and its chunks get no skeleton.
 function renderFile(f) {
+  const hidden = f.generated || f.skipped;
   const rename = f.previous ? `<span class="tag">renamed from ${esc(f.previous)}</span>` : '';
-  const note = f.generated ? '<span class="note">Generated file, not explained.</span>' : '';
+  const note = f.generated ? '<span class="note">Generated file, not explained.</span>'
+    : f.skipped ? '<span class="note">Excluded, not explained.</span>' : '';
+  const toggle = f.generated ? '' : `<button type="button" class="btn skip-toggle" data-file="${esc(f.filename)}">${f.skipped ? 'Include' : 'Exclude'}</button>`;
   const head = `<span class="tag">${f.status}</span><span class="name">${esc(f.filename)}</span>${rename}${note}
-    <span class="stat"><span class="plus">+${f.additions}</span> <span class="minus">−${f.deletions}</span></span>`;
+    <span class="stat"><span class="plus">+${f.additions}</span> <span class="minus">−${f.deletions}</span></span>${toggle}`;
   const rows = f.chunks.length
-    ? f.chunks.map((c) => renderChunk(c, langOf(f.filename), f.generated)).join('')
+    ? f.chunks.map((c) => renderChunk(c, langOf(f.filename), hidden)).join('')
     : `<div class="row"><div class="nodiff">No textual diff (binary, too large, or rename only).</div></div>`;
-  return f.generated
+  return hidden
     ? `<details class="file generated"><summary class="file-head">${head}</summary>${rows}</details>`
     : `<section class="file"><div class="file-head">${head}</div>${rows}</section>`;
 }
@@ -417,6 +439,7 @@ function renderAbout(info, count) {
 const SENT = 'Sent to the agent. The page updates when it answers.';
 function renderLocal({ local: info, files, review }, recorded) {
   // draft: the general comment typed and not yet sent; recorded: kept for the empty range it was shown for and after a send, whose commits stay in the range; other new commits need the controls
+  markSkipped(files);
   session = { info, review, chunks: new Map(), recorded: info.commits.length && recorded !== SENT ? '' : recorded, draft: '' };
   files.forEach((f) => f.chunks.forEach((c) => session.chunks.set(c.id, { file: f.filename, c })));
   const n = info.commits.length;
@@ -442,6 +465,7 @@ function renderLocal({ local: info, files, review }, recorded) {
   const q = new URLSearchParams({ repo: localId(), base: info.base, head: info.head }); // the range this page shows: chunk ids belong to it
   const prs = new URLSearchParams(location.search).get('prs');
   if (prs !== null) q.set('prs', prs);
+  skipped().forEach((n) => q.append('skip', n));
   explain(`/api/local/explain?${q}`);
 }
 

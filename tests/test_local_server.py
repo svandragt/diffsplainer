@@ -701,6 +701,16 @@ def test_generated_files_do_not_count_toward_the_line_cap_and_are_not_explained(
     assert {f["filename"] for f in overview_files} == explained
 
 
+def test_a_skipped_file_does_not_count_toward_the_line_cap_and_is_not_explained(
+    serve, local_repo, fake_claude, monkeypatch
+):
+    monkeypatch.setattr(server, "MAX_CHANGED_LINES", 7)
+    assert explain_events(serve)[0][1]["scope"] == "limit"
+    events = explain_events(serve, "skip=a.py&skip=b.py")
+    assert events[-1] == ("done", {}) and not any(e == "error" for e, _ in events)
+    assert {f["filename"] for _, f in fake_claude.files} == {"drop.txt", "gone.txt"}
+
+
 def test_a_range_of_only_a_lockfile_is_explained_without_any_file_batch(serve, local_repo, fake_claude, monkeypatch):
     local_repo.git("push", "-q")
     monkeypatch.setattr(server, "MAX_CHANGED_LINES", 1)
