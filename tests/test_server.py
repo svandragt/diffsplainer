@@ -487,6 +487,13 @@ def test_api_request_from_another_site_is_refused(monkeypatch, serve, site, path
     assert calls == []
 
 
+def test_the_explain_route_passes_each_skip_parameter_on(monkeypatch, serve):
+    calls = []
+    monkeypatch.setattr(server.Handler, "api_explain", lambda self, *a: calls.append(a) or self.send_json(200, {}))
+    assert _status(serve, "/api/explain/o/r/1?skip=a%20b.py&skip=c.py&prs=2") == 200
+    assert calls == [("o", "r", 1, 2, {"a b.py", "c.py"})]
+
+
 @pytest.mark.parametrize("site", ["same-origin", "none"])
 def test_api_request_from_the_app_itself_is_served(serve, site):
     assert _status(serve, "/api/version", Sec_Fetch_Site=site) == 200

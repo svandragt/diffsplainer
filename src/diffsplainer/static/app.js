@@ -38,8 +38,15 @@ app.addEventListener('click', (e) => {
   const rest = q.getAll('skip').filter((n) => n !== btn.dataset.file);
   q.delete('skip');
   (rest.length < skipped().length ? rest : [...rest, btn.dataset.file]).forEach((n) => q.append('skip', n));
-  history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}`);
-  fromLocation();
+  history.replaceState(null, '', `${location.pathname}${q.toString() ? `?${q}` : ''}`);
+  if (!session) return fromLocation();
+  const { draft, recorded } = session; // the reload starts a new session, which would drop the typed general comment
+  reloadLocal(recorded).then(() => {
+    if (draft && session) {
+      session.draft = draft;
+      renderReview();
+    }
+  });
 });
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -86,7 +93,10 @@ $('#load').addEventListener('submit', (e) => {
   e.preventDefault();
   const pr = parsePr(urlInput.value);
   if (!pr) return alert('Enter a GitHub pull request URL, e.g. https://github.com/owner/repo/pull/123');
-  history.pushState(null, '', `/${pr.owner}/${pr.repo}/pull/${pr.num}${location.search}`);
+  const path = `/${pr.owner}/${pr.repo}/pull/${pr.num}`;
+  const q = new URLSearchParams(location.search);
+  if (path !== location.pathname) q.delete('skip'); // excluded files belong to the change they were chosen on
+  history.pushState(null, '', `${path}${q.toString() ? `?${q}` : ''}`);
   fromLocation();
 });
 window.addEventListener('popstate', fromLocation);
@@ -111,7 +121,7 @@ async function load({ owner, repo, num }) {
   const prs = new URLSearchParams(location.search).get('prs');
   if (prs !== null) q.set('prs', prs);
   skipped().forEach((n) => q.append('skip', n));
-  explain(`/api/explain/${owner}/${repo}/${num}${q.size ? `?${q}` : ''}`);
+  explain(`/api/explain/${owner}/${repo}/${num}${q.toString() ? `?${q}` : ''}`);
 }
 
 const skeletonCards = `<div class="split">
