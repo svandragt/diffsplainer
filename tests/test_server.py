@@ -52,9 +52,9 @@ def explain(monkeypatch):
         fake.overview_cancels.append(cancel)
         return {"summary": "s", "approach": "a", "review_focus": []}
 
-    def run():
+    def run(skip=()):
         events = []
-        server.Handler._explain(None, "o", "r", 1, 3, lambda e, p: events.append((e, p)), fake.gone)
+        server.Handler._explain(None, "o", "r", 1, 3, skip, lambda e, p: events.append((e, p)), fake.gone)
         return events
 
     monkeypatch.setattr(server, "load_pr", lambda *_: fake.pr)
@@ -93,7 +93,7 @@ def test_pr_over_the_line_cap_skips_claude_and_reports_why(explain, monkeypatch)
     explain.pr = make_pr(additions=800, deletions=300)
     message = (
         "This PR changes 1100 lines. Diffsplainer explains PRs up to 1000 changed lines, "
-        "so the diff is shown without explanations."
+        "so the diff is shown without explanations. Exclude files to bring it under the limit."
     )
     assert explain.run() == [("error", {"scope": "limit", "message": message})]
     assert not explain.calls and not explain.overviews
@@ -133,6 +133,24 @@ def test_other_lines_over_the_line_cap_are_still_refused_when_a_lockfile_is_in_t
         "message"
     ]
     assert not explain.calls
+
+
+def test_a_skipped_file_does_not_count_toward_the_line_cap_and_is_not_explained(explain, monkeypatch):
+    monkeypatch.setattr(server, "MAX_CHANGED_LINES", 1000)
+    explain.pr = make_pr(additions=300, deletions=47)
+    big = {"filename": "big.sql", "generated": False, "additions": 5000, "deletions": 0, "chunks": CHUNKS}
+    explain.pr["files"].append(big)
+    explain.pr["pr"]["additions"] += 5000
+    assert explain.run()[0][1]["scope"] == "limit"
+    assert explain.run(skip={"big.sql"})[-1][0] == "done"
+    assert [f["filename"] for f in explain.calls] == ["a.py"]
+    assert not explain.pr["files"][1]["generated"]  # the cached PR is not changed
+
+
+def test_a_different_skip_list_gets_new_explanations(explain):
+    explain.run()
+    explain.run(skip={"nope.py"})
+    assert len(explain.calls) == 2
 
 
 def test_a_generated_file_is_not_explained_and_not_in_the_overview_excerpt(explain):
@@ -467,6 +485,13 @@ def test_api_request_from_another_site_is_refused(monkeypatch, serve, site, path
     monkeypatch.setattr(server.Handler, "api_explain", lambda self, *a: calls.append(a) or self.send_json(200, {}))
     assert _status(serve, path, Sec_Fetch_Site=site) == 403
     assert calls == []
+
+
+def test_the_explain_route_passes_each_skip_parameter_on(monkeypatch, serve):
+    calls = []
+    monkeypatch.setattr(server.Handler, "api_explain", lambda self, *a: calls.append(a) or self.send_json(200, {}))
+    assert _status(serve, "/api/explain/o/r/1?skip=a%20b.py&skip=c.py&prs=2") == 200
+    assert calls == [("o", "r", 1, 2, {"a b.py", "c.py"})]
 
 
 @pytest.mark.parametrize("site", ["same-origin", "none"])

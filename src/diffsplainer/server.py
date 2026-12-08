@@ -161,6 +161,11 @@ def parse_pr_limit(query: dict) -> int:
     return max(0, min(MAX_PRS, prs))
 
 
+def skip_files(files: list[dict], skip) -> list[dict]:
+    """`files` with each one the page excluded marked `generated`, so it is neither counted nor explained."""
+    return [{**f, "generated": True} if f["filename"] in skip else f for f in files]
+
+
 def prompt_digest(*parts) -> str:
     """A short hash of what a prompt holds besides the commits, for a cache key: an edit to any of it needs new answers."""
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
@@ -236,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         if m := PR_RE.match(path):
             return self.api_pr(m[1], m[2], int(m[3]))
         if m := EXPLAIN_RE.match(path):
-            return self.api_explain(m[1], m[2], int(m[3]), parse_pr_limit(parse_qs(url.query)))
+            query = parse_qs(url.query)
+            return self.api_explain(m[1], m[2], int(m[3]), parse_pr_limit(query), set(query.get("skip", [])))
         if m := TERM_RE.match(path):
             return self.api_explain_term(m[1], m[2], int(m[3]), parse_qs(url.query))
         return self.static(path)
@@ -387,8 +393,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def api_explain(self, owner: str, repo: str, num: int, pr_limit: int):
-        self.stream(lambda send, gone: self._explain(owner, repo, num, pr_limit, send, gone))
+    def api_explain(self, owner: str, repo: str, num: int, pr_limit: int, skip: set):
+        self.stream(lambda send, gone: self._explain(owner, repo, num, pr_limit, skip, send, gone))
 
     def stream(self, explain):
         """Answer with Server-Sent Events: `explain(send, gone)` sends them, and `gone` is set when the client leaves."""
@@ -428,8 +434,9 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             stop.set()
 
-    def _explain(self, owner, repo, num, pr_limit, send, gone):
+    def _explain(self, owner, repo, num, pr_limit, skip, send, gone):
         data = load_pr(owner, repo, num)
+        data = {**data, "files": skip_files(data["files"], skip)}  # load_pr's result is cached, so it is not changed
         # a generated file is not explained, so its lines are not what the limit is for
         changed = data["pr"]["additions"] + data["pr"]["deletions"]
         changed -= sum(f["additions"] + f["deletions"] for f in data["files"] if f["generated"])
@@ -439,10 +446,11 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "scope": "limit",
                     "message": f"This PR changes {changed} lines. Diffsplainer explains PRs up to "
-                    f"{MAX_CHANGED_LINES} changed lines, so the diff is shown without explanations.",
+                    f"{MAX_CHANGED_LINES} changed lines, so the diff is shown without explanations. "
+                    "Exclude files to bring it under the limit.",
                 },
             )
-        key = f"{owner}/{repo}/{num}@{data['pr']['baseSha']}..{data['pr']['headSha']}:{pr_limit}"
+        key = f"{owner}/{repo}/{num}@{data['pr']['baseSha']}..{data['pr']['headSha']}:{pr_limit}:{sorted(skip)}"
 
         def context():
             paths = [f["filename"] for f in data["files"]]
@@ -458,7 +466,8 @@ class Handler(BaseHTTPRequestHandler):
     def _explain_local(self, repo, query, send, gone):
         pr_limit = parse_pr_limit(query)
         data = local.load(repo, *page_range(repo, query))  # a ValueError reaches the page as an error event
-        info, files = data["local"], data["files"]
+        skip = set(query.get("skip", []))
+        info, files = data["local"], skip_files(data["files"], skip)
         changed = sum(f["additions"] + f["deletions"] for f in files if not f["generated"])
         if changed > MAX_CHANGED_LINES:
             return send(
@@ -466,14 +475,15 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "scope": "limit",
                     "message": f"These commits change {changed} lines. Diffsplainer explains up to "
-                    f"{MAX_CHANGED_LINES} changed lines, so the diff is shown without explanations.",
+                    f"{MAX_CHANGED_LINES} changed lines, so the diff is shown without explanations. "
+                    "Exclude files to bring it under the limit.",
                 },
             )
         if not files:
             return send("done", {})
         plan = local_plan(repo, info["branch"], info["summary"])
         # The summary and the plan are in the prompt, so an edit to either needs new explanations.
-        key = f"local:{repo}@{info['base']}..{info['head']}:{pr_limit}:{prompt_digest(info['summary'], plan)}"
+        key = f"local:{repo}@{info['base']}..{info['head']}:{pr_limit}:{prompt_digest(info['summary'], plan, sorted(skip))}"
 
         def context():
             paths = [f["filename"] for f in files]
