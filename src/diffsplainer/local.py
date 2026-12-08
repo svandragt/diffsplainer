@@ -194,8 +194,9 @@ def changes(repo: Path, base: str, head: str) -> tuple[list[dict], list[dict]]:
 
 def load(repo: Path, base: str | None = None, head: str | None = None) -> dict:
     """The commits under review, their combined diff chunked and tagged with commits, and the review file. `summary` is
-    the agent's description of the work from that file, checked by `review.summary`. `base` and `head`, checked by
-    `pinned_range`, are the range a page showed: chunk ids belong to one diff, so a later request must use the same."""
+    the agent's description of the work from that file, checked by `review.summary`, and `verdicts` its answers to
+    the explainer's notes, checked by `review.verdicts`. `base` and `head`, checked by `pinned_range`, are the range a
+    page showed: chunk ids belong to one diff, so a later request must use the same."""
     if base is None or head is None:
         merge_base, base, head = ranges(repo)
     else:
@@ -212,6 +213,7 @@ def load(repo: Path, base: str | None = None, head: str | None = None) -> dict:
             "merge_base": merge_base,
             "commits": commits,
             "summary": review.summary(file),
+            "verdicts": review.verdicts(file),
         },
         "files": files,
         "review": file,

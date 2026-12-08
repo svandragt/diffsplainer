@@ -78,6 +78,17 @@ def test_api_local_returns_no_summary_for_a_malformed_one_and_does_not_fail(serv
     assert (status, data["local"]["summary"]) == (200, None)
 
 
+def test_api_local_returns_the_agents_verdicts_and_drops_malformed_ones(serve, local_repo):
+    good = {"note": "Check the cache key.", "verdict": "It includes the head."}
+    write_file(local_repo, verdicts=[good, {"note": "No verdict."}, "text"])
+    status, data = send(serve, "GET", "/api/local")
+    assert (status, data["local"]["verdicts"]) == (200, [good])
+
+
+def test_api_local_returns_no_verdicts_when_the_agent_wrote_none(serve, local_repo):
+    assert send(serve, "GET", "/api/local")[1]["local"]["verdicts"] == []
+
+
 def test_a_page_write_over_http_keeps_the_agents_summary(serve, local_repo):
     summary = {"title": "Cache feeds", "ticket": None, "body": "Why."}
     write_file(local_repo, summary=summary)

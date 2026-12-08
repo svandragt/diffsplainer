@@ -385,3 +385,44 @@ def test_a_write_keeps_the_agents_summary(repo):
     entry(repo)
     review.apply(repo.path, {"action": "start", "head": repo.b}, [repo.b])
     assert read(repo)["summary"] == summary
+
+
+def test_verdicts_keeps_the_note_and_verdict_pairs_the_agent_wrote():
+    given = [{"note": "Check the cache key.", "verdict": "Checked: it includes the head."}]
+    assert review.verdicts({"verdicts": given}) == given
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"verdict": "No note."},
+        {"note": "No verdict."},
+        {"note": "n", "verdict": "  "},
+        {"note": "", "verdict": "v"},
+        {"note": 4, "verdict": "v"},
+        {"note": "n", "verdict": ["v"]},
+        "text",
+        None,
+    ],
+)
+def test_verdicts_drops_an_item_without_two_non_blank_strings(bad):
+    good = {"note": "n", "verdict": "v"}
+    assert review.verdicts({"verdicts": [bad, good]}) == [good]
+
+
+@pytest.mark.parametrize(
+    "data", [{}, {"verdicts": None}, {"verdicts": "text"}, {"verdicts": {"note": "n", "verdict": "v"}}]
+)
+def test_a_missing_or_malformed_verdicts_is_an_empty_list(data):
+    assert review.verdicts(data) == []
+
+
+def test_a_write_keeps_the_agents_verdicts_and_never_adds_them(repo):
+    verdicts = [{"note": "Check x.", "verdict": "Fine."}]
+    review.path(repo.path).parent.mkdir()
+    review.path(repo.path).write_text(json.dumps({"verdicts": verdicts}))
+    review.apply(repo.path, {"action": "start", "head": repo.b}, [repo.b])
+    assert read(repo)["verdicts"] == verdicts
+    review.path(repo.path).unlink()
+    review.apply(repo.path, {"action": "start", "head": repo.b}, [repo.b])
+    assert "verdicts" not in read(repo)

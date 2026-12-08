@@ -224,8 +224,9 @@ function explain(url) {
   source.addEventListener('overview', (e) => {
     const o = JSON.parse(e.data);
     $('#overview').innerHTML = `<h2>Overview</h2><p>${md(o.summary)}</p><p>${md(o.approach)}</p>
-      ${o.review_focus?.length ? `<b>Review focus</b><ul>${o.review_focus.map((x) => `<li>${md(x)}</li>`).join('')}</ul>` : ''}
+      ${o.review_focus?.length ? `<b>Review focus</b><ul class="focus">${o.review_focus.map((x) => `<li>${md(x)}</li>`).join('')}</ul>` : ''}
       ${Array.isArray(o.checks) ? `<b>${hasPlan ? 'Against the plan' : "Against the agent's summary"}</b>${o.checks.length ? `<ul>${o.checks.map((x) => `<li>${md(x)}</li>`).join('')}</ul>` : '<p class="none">No mismatches found.</p>'}` : ''}`;
+    document.querySelectorAll('#overview .focus li').forEach((li, i) => li.append(...verdictEl(o.review_focus[i])));
   });
 
   source.addEventListener('chunk', (e) => {
@@ -236,6 +237,7 @@ function explain(url) {
       <p><span class="lbl">What</span>${md(c.what)}</p>
       <p><span class="lbl">Why</span>${md(c.why)}</p>
       ${c.concern ? `<p class="concern"><span class="lbl">Check</span>${md(c.concern)}</p>` : ''}`;
+    if (c.concern) $('.concern', el).after(...verdictEl(c.concern));
   });
 
   source.addEventListener('error', (e) => {
@@ -385,6 +387,17 @@ const h = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+
+// The agent's verdict on the explainer's note with this exact text, in a local review only. The agent writes it, so it goes in as text.
+// shortcut: two notes with the same text share one verdict; key by chunk id if that shows up in practice.
+function verdictEl(note) {
+  const v = session?.info.verdicts.find((x) => x.note === note);
+  if (!v) return [];
+  const p = h('p', 'verdict');
+  p.append(h('span', 'lbl', 'Agent'), v.verdict);
+  return [p];
+}
+
 const button = (label, cls = '') => Object.assign(h('button', `btn ${cls}`, label), { type: 'button' });
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const NO_SHA = 'Git could not tell which commit wrote this chunk, so it cannot go into the review.';
