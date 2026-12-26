@@ -27,7 +27,7 @@ Issues = "https://github.com/svandragt/diffsplainer/issues"
 diffsplainer = "diffsplainer.server:main"
 
 [build-system]
-requires = ["uv_build>=0.8,<0.14"]
+requires = ["uv_build>=0.8,<0.15"]
 build-backend = "uv_build"
 
 [dependency-groups]
