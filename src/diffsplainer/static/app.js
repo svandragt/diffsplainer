@@ -148,7 +148,7 @@ function render({ pr, files }) {
   if (lazy) document.querySelectorAll('.diff[data-lang]').forEach((el) => lazy.observe(el));
 }
 
-// Prism language per file extension; other files stay plain. The grammars are in vendor/prism.js.
+// Prism language per file extension; other files stay plain. The grammars are in vendor/.
 const LANGS = {
   go: 'go', py: 'python', php: 'php', c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp',
   css: 'css', scss: 'scss', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'jsx', ts: 'typescript',
@@ -158,7 +158,7 @@ const LANGS = {
   cs: 'csharp', kt: 'kotlin', kts: 'kotlin', swift: 'swift', dart: 'dart', lua: 'lua', ini: 'ini', cfg: 'ini',
   env: 'ini', editorconfig: 'ini', tf: 'hcl', hcl: 'hcl', graphql: 'graphql', gql: 'graphql', ps1: 'powershell',
   psm1: 'powershell', less: 'less', zsh: 'bash', jsonc: 'json', json5: 'json', phtml: 'php', vue: 'markup',
-  svelte: 'markup',
+  svelte: 'markup', cip: 'cip',
 };
 // Files named by convention rather than extension; checked on the base name before LANGS.
 const NAME_LANGS = [[/^Dockerfile(\.|$)/, 'docker'], [/^(Makefile|GNUmakefile)$|\.mk$/, 'makefile'], [/^\.env\./, 'ini']];
@@ -212,13 +212,15 @@ function renderFile(f) {
 const mark = (t) => (t === 'add' ? '+' : t === 'del' ? '-' : ' ');
 
 function renderChunk(c, lang, generated) {
+  const columns = ['o', 'n'].filter((side) => c.lines.some((line) => line[side] != null));
   const body = c.lines
     .map((l) => {
+      const numbers = columns.map((side) => `<td class="n">${l[side] ?? ''}</td>`).join('');
       const m = mark(l.t);
-      return `<tr class="${l.t}"><td class="n">${l.o ?? ''}</td><td class="n">${l.n ?? ''}</td><td class="s" data-m="${m}">${esc(l.s)}</td></tr>`;
+      return `<tr class="${l.t}">${numbers}<td class="s" data-m="${m}">${esc(l.s)}</td></tr>`;
     })
     .join('');
-  const scope = c.scope ? `<tr class="scope"><td colspan="3">${esc(c.scope)}</td></tr>` : '';
+  const scope = c.scope ? `<tr class="scope"><td colspan="${columns.length + 1}">${esc(c.scope)}</td></tr>` : '';
   const tools = session ? `<div class="chunk-tools"><div class="chunk-bar"><code class="sha">${c.sha ? esc(c.sha.slice(0, 7)) : 'unknown commit'}</code>
     <button type="button" class="btn req">Request changes</button></div></div>` : '';
   const inner = generated ? '' : '<div class="inner"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton short"></div></div>';

@@ -152,6 +152,9 @@ body.wrap .diff td.s { white-space: pre-wrap; overflow-wrap: anywhere; }
 .nodiff { padding: 12px; color: var(--muted); grid-column: 1 / -1; }
 
 @media (max-width: 860px) {
+  .diff td.n { min-width: 0; font-size: 11px; padding: 0 1px; }
+  .diff td.s { padding-left: 2px; }
+  .diff td.s::before { width: 0.8em; }
   .row, .split { grid-template-columns: 1fr; }
   .explain { border-right: 0; border-bottom: 1px solid var(--border); }
   .explain .inner { position: static; }

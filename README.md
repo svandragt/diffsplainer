@@ -77,7 +77,7 @@ To look up a word or phrase in an explanation, select it and click **Explain**. 
 
 Opening the same PR again reuses the explanations while its commits stay the same. The app drops them when it restarts, or when it makes room for newer PRs (it keeps 50). Editing the PR title or description does not refresh them.
 
-Code in the diff is syntax-highlighted for common languages, chosen by file extension.
+Diffsplainer highlights Cip (`.cip`) and other common languages by file extension. It hides empty line-number columns to give code more room on narrow screens.
 
 PRs over 1,000 changed lines show the diff without explanations. Set `MAX_CHANGED_LINES` to change the limit. Lockfiles such as `package-lock.json` and `composer.lock` (and, in a local review, files marked `linguist-generated` in `.gitattributes`) show collapsed, are not explained and do not count toward the limit. To bring a larger change under the limit, select **Exclude** on a file's heading: that file is treated the same way. **Include** puts it back. The excluded files are kept in the address as `skip` parameters, and opening another PR clears them. Each change to the excluded files explains the whole change again. Lockfiles and generated files have no Exclude button, because they are already left out.
 
