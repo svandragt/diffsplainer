@@ -15,6 +15,6 @@
         constant: words('none'),
         number: /(?<!\p{XID_Continue})[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?%?/u,
         operator: [words('and|in|is|not|or'), /\/\/|\.\.|[:!=<>]=|[=<>+*\/%-]/],
-        punctuation: /[()[\],.:]/,
+        punctuation: /[()[\],.:?]/,
     };
 }());
